@@ -180,8 +180,9 @@ The process report (version 1) has `discovered_file_count`, `processed_file_coun
 extension, counted before processing: including those that fail, and those that `--filetypes` leaves out),
 `skipped_file_count`, `skipped_files` with the name, category, reason code and extension of each unsupported file,
 and `warnings`: one entry for each warning about a file that was still geotagged, with its `filename`, `type`,
-`message` and `vars` (such as the durations of a `MapillaryGPXAlignmentWarning`, or the times of a
-`MapillaryGPXIgnoredWarning`, see [Geotag sources](#geotag-sources)). An unsupported file named on the
+`message` and `vars` (such as the durations of a `MapillaryGPXAlignmentWarning`, the `file_time` and
+`capture_time` of a `MapillaryFileTimeWarning`, or the times of a `MapillaryGPXIgnoredWarning`, see
+[Geotag sources](#geotag-sources)). An unsupported file named on the
 command line is always reported. Only `process` and `process_and_upload` list warnings. The report is written before
 processing starts, and again with the warnings once geotagging has run. It holds absolute file names, so treat it
 as private.
@@ -199,6 +200,10 @@ Gotchas:
   change the capture time that is uploaded: to fix a camera clock against a GPX, use
   `--interpolation_offset_time` alone.
 - The `--overwrite_*` options modify your original images.
+- An image with a GPS position of its own but no capture time that any source can read gets the earlier of its
+  file modification and creation times (on Linux, the modification time), with a warning: a
+  `MapillaryFileTimeWarning` in the process report. File times can change when files are copied, so check such
+  images. An image placed on a GPX or NMEA track still fails without a capture time.
 - Images whose only date is a placeholder, or before 1970, fail. So do images whose EXIF GPS latitude or longitude
   has minutes or seconds above 60 (`MapillaryInvalidGPSCoordinateError`), with `exiftool_runtime` and
   `exiftool_xml` too (ExifTool reads 47° 75' as 48° 15'), unless a `gpx` or `nmea` source geotags them.
