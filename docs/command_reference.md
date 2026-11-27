@@ -202,8 +202,10 @@ Gotchas:
 - The `--overwrite_*` options modify your original images.
 - An image with a GPS position of its own but no capture time that any source can read gets the earlier of its
   file modification and creation times (on Linux, the modification time), with a warning: a
-  `MapillaryFileTimeWarning` in the process report. File times can change when files are copied, so check such
-  images. An image placed on a GPX or NMEA track still fails without a capture time.
+  `MapillaryFileTimeWarning` in the process report. A downloaded, exported or copied file has the time of the copy,
+  and images written in one go get times within seconds of each other: a sequence of them is uploaded with the time
+  of the copy, or fails as too fast (`MapillaryCaptureSpeedTooFastError`). An image placed on a GPX or NMEA track
+  still fails without a capture time.
 - Images whose only date is a placeholder, or before 1970, fail. So do images whose EXIF GPS latitude or longitude
   has minutes or seconds above 60 (`MapillaryInvalidGPSCoordinateError`), with `exiftool_runtime` and
   `exiftool_xml` too (ExifTool reads 47° 75' as 48° 15'), unless a `gpx` or `nmea` source geotags them.
