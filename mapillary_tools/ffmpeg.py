@@ -309,6 +309,7 @@ class FFMPEG:
         frame_indices: set[int],
         stream_specifier: int | str = "v",
         sample_aspect_ratio: str | None = None,
+        source_frame_names: bool = False,
     ) -> None:
         """
         Extract specific frames from video by frame number using select filter.
@@ -325,6 +326,8 @@ class FFMPEG:
                               See https://ffmpeg.org/ffmpeg.html#Stream-specifiers-1
             sample_aspect_ratio: The sample aspect ratio of the stream, as ffprobe
                                  reports it (e.g. "4:3"). See _scale_to_square_pixels
+            source_frame_names: If true, rename sequential image2 files onto the
+                                 0-based source frame numbers after extraction.
 
         Raises:
             FFmpegNotFoundError: If ffmpeg binary is not found
@@ -332,6 +335,7 @@ class FFMPEG:
 
         Note:
             Frame indices are 0-based but ffmpeg output files are numbered starting from 1.
+            With source_frame_names they become the source frame numbers.
             Creates temporary filter script file on Windows to avoid command line length limits.
         """
 
@@ -398,6 +402,41 @@ class FFMPEG:
                         os.remove(select_file.name)
                     except FileNotFoundError:
                         pass
+
+        if source_frame_names:
+            self._rename_extracted_to_source_indices(
+                sample_prefix, stream_specifier, sorted(frame_indices)
+            )
+
+    @classmethod
+    def _rename_extracted_to_source_indices(
+        cls,
+        sample_prefix: Path,
+        stream_specifier: int | str,
+        sorted_indices: list[int],
+    ) -> None:
+        """Map ffmpeg's sequential image2 files onto source frame numbers."""
+        if not sorted_indices:
+            return
+
+        def path_for(n: int) -> Path:
+            return Path(f"{sample_prefix}_{stream_specifier}_{n:06d}{cls.FRAME_EXT}")
+
+        sources = [path_for(i) for i in range(1, len(sorted_indices) + 1)]
+        dests = [path_for(idx) for idx in sorted_indices]
+        if sources == dests:
+            return
+        missing = [src for src in sources if not src.is_file()]
+        if missing:
+            raise RuntimeError(
+                f"expected {len(sorted_indices)} extracted frames under {sample_prefix.parent}, "
+                f"missing {missing[0].name}"
+            )
+        tmps = [src.with_name(src.name + ".mlytmp") for src in sources]
+        for src, tmp in zip(sources, tmps):
+            src.rename(tmp)
+        for tmp, dst in zip(tmps, dests):
+            tmp.rename(dst)
 
     @classmethod
     def sort_selected_samples(
