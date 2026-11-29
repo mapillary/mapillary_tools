@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import math
+import struct
 from fractions import Fraction
 from pathlib import Path
 
@@ -18,6 +19,25 @@ import piexif
 
 
 LOG = logging.getLogger(__name__)
+
+# jpegapp rejects a longer record. An EXIF APP1 segment is far below this.
+JPEGAPP_MAX_RECORD = 16 * 1024 * 1024
+
+
+def pack_jpeg_app_record(payload: bytes) -> bytes:
+    """One sidecar record: big-endian length plus the APP-segment bytes."""
+    if len(payload) > JPEGAPP_MAX_RECORD:
+        raise ValueError(
+            f"JPEG APP sidecar record is {len(payload)} bytes; max is {JPEGAPP_MAX_RECORD}"
+        )
+    return struct.pack(">I", len(payload)) + payload
+
+
+def write_jpeg_app_sidecar(path: Path, payloads: list[bytes]) -> None:
+    """Write length-prefixed JPEG APP records, one per output JPEG, encode order."""
+    with path.open("wb") as fp:
+        for payload in payloads:
+            fp.write(pack_jpeg_app_record(payload))
 
 
 class ExifEdit:
@@ -32,6 +52,21 @@ class ExifEdit:
         else:
             self._filename_or_bytes = filename_or_bytes
         self._ef: dict = piexif.load(self._filename_or_bytes)
+
+    @classmethod
+    def blank(cls) -> ExifEdit:
+        """An empty EXIF directory, for a segment built before the JPEG exists."""
+        edit = cls.__new__(cls)
+        edit._filename_or_bytes = b""
+        edit._ef = {
+            "0th": {},
+            "Exif": {},
+            "GPS": {},
+            "Interop": {},
+            "1st": {},
+            "thumbnail": None,
+        }
+        return edit
 
     @staticmethod
     def decimal_to_dms(
@@ -251,6 +286,14 @@ class ExifEdit:
                 break
 
         return exif_bytes
+
+    def app1_segment(self) -> bytes:
+        """EXIF as a JPEG APP1 segment (``FF E1`` plus length plus the dump)."""
+        exif = self._safe_dump()
+        # The APP length is 16-bit and includes the two length bytes, not the marker.
+        if len(exif) + 2 > 65535:
+            raise ValueError(f"EXIF APP1 segment too large: {len(exif) + 2} bytes")
+        return b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif
 
     def dump_image_bytes(self) -> bytes:
         exif_bytes = self._safe_dump()

@@ -21,6 +21,16 @@ from pathlib import Path
 LOG = logging.getLogger(__name__)
 _MAX_STDERR_LENGTH = 2048
 
+
+def _unlink_quiet(path: Path | None) -> None:
+    if path is None:
+        return
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 # ffmpeg keeps deprecated CLI options around for a few releases and then drops
 # them, so the spelling we can use depends on the binary we find at runtime.
 
@@ -122,6 +132,7 @@ class FFMPEG:
         self.stderr = stderr
         self._version: tuple[int, int] | None = None
         self._version_probed = False
+        self._has_jpegapp: bool | None = None
 
     def get_version(self) -> tuple[int, int] | None:
         """
@@ -309,7 +320,8 @@ class FFMPEG:
         frame_indices: set[int],
         stream_specifier: int | str = "v",
         sample_aspect_ratio: str | None = None,
-    ) -> None:
+        jpeg_app_payloads: list[bytes] | None = None,
+    ) -> bool:
         """
         Extract specific frames from video by frame number using select filter.
 
@@ -325,6 +337,12 @@ class FFMPEG:
                               See https://ffmpeg.org/ffmpeg.html#Stream-specifiers-1
             sample_aspect_ratio: The sample aspect ratio of the stream, as ffprobe
                                  reports it (e.g. "4:3"). See _scale_to_square_pixels
+            jpeg_app_payloads: Optional JPEG APP segments, one per selected frame
+                               in sorted-index order. Inserted with jpegapp when
+                               that bitstream filter is available.
+
+        Returns:
+            True when jpegapp inserted the segments. False leaves EXIF to the caller.
 
         Raises:
             FFmpegNotFoundError: If ffmpeg binary is not found
@@ -338,7 +356,7 @@ class FFMPEG:
         self._validate_stream_specifier(stream_specifier)
 
         if not frame_indices:
-            return
+            return False
 
         sample_prefix = sample_dir.joinpath(video_path.stem)
         stream_selector = ["-map", f"0:{stream_specifier}"]
@@ -346,58 +364,133 @@ class FFMPEG:
 
         eqs = self.generate_binary_search(frame_indices)
 
+        injected = False
+        sidecar_path: Path | None = None
+        bsf_path: Path | None = None
+        bsf_args: list[str] = []
+        if jpeg_app_payloads:
+            if len(jpeg_app_payloads) != len(frame_indices):
+                raise RuntimeError(
+                    f"jpeg APP sidecar has {len(jpeg_app_payloads)} records "
+                    f"but {len(frame_indices)} frames"
+                )
+            if self.has_jpegapp_bsf() and self._supports(
+                _READ_OPTION_FROM_FILE_MIN_VERSION
+            ):
+                sidecar_path = self._write_jpeg_app_sidecar_temp(jpeg_app_payloads)
+                try:
+                    bsf_args, bsf_path = self._jpeg_bsf_cli(sidecar_path)
+                except Exception:
+                    _unlink_quiet(sidecar_path)
+                    raise
+                injected = True
+
         # https://github.com/mapillary/mapillary_tools/issues/503
         if sys.platform in ["win32"]:
             delete = False
         else:
             delete = True
 
-        # Write the select filter to a temp file because:
-        # The select filter could be large and
-        # the maximum command line length for the CreateProcess function is 32767 characters
-        # https://devblogs.microsoft.com/oldnewthing/20031210-00/?p=41553
-        with tempfile.NamedTemporaryFile(mode="w+", delete=delete) as select_file:
-            try:
-                select_file.write(
-                    ",".join(
-                        [
-                            f"select={eqs}",
-                            *self._scale_to_square_pixels(sample_aspect_ratio),
-                        ]
+        try:
+            # The select filter could be large and
+            # the maximum command line length for the CreateProcess function is 32767 characters
+            # https://devblogs.microsoft.com/oldnewthing/20031210-00/?p=41553
+            with tempfile.NamedTemporaryFile(mode="w+", delete=delete) as select_file:
+                try:
+                    select_file.write(
+                        ",".join(
+                            [
+                                f"select={eqs}",
+                                *self._scale_to_square_pixels(sample_aspect_ratio),
+                            ]
+                        )
                     )
-                )
-                select_file.flush()
-                # If not close, error "The process cannot access the file because it is being used by another process"
-                if not delete:
-                    select_file.close()
-                cmd: list[str] = [
-                    # Global options should be specified first
-                    *["-hide_banner"],
-                    # Input 0
-                    *["-i", str(video_path)],
-                    # Select stream
-                    *stream_selector,
-                    # Filter videos
-                    *[
-                        *self._read_filter_from_file_args(select_file.name),
-                        # Each frame is passed with its timestamp from the demuxer to the muxer
-                        *self._passthrough_fps_args(),
-                        # Set the number of video frames to output (this is an optimization to let ffmpeg stop early)
-                        *["-frames:v", str(len(frame_indices))],
-                    ],
-                    # Video quality level (or the alias -q:v)
-                    # see https://stackoverflow.com/a/10234065
-                    *["-qscale:v", "2"],
-                    # output
-                    output_template,
-                ]
-                self.run_ffmpeg_non_interactive(cmd)
-            finally:
-                if not delete:
-                    try:
-                        os.remove(select_file.name)
-                    except FileNotFoundError:
-                        pass
+                    select_file.flush()
+                    # If not close, error "The process cannot access the file because it is being used by another process"
+                    if not delete:
+                        select_file.close()
+                    cmd: list[str] = [
+                        # Global options should be specified first
+                        *["-hide_banner"],
+                        # Input 0
+                        *["-i", str(video_path)],
+                        # Select stream
+                        *stream_selector,
+                        # Filter videos
+                        *[
+                            *self._read_filter_from_file_args(select_file.name),
+                            # Each frame is passed with its timestamp from the demuxer to the muxer
+                            *self._passthrough_fps_args(),
+                            # Set the number of video frames to output (this is an optimization to let ffmpeg stop early)
+                            *["-frames:v", str(len(frame_indices))],
+                        ],
+                        # Video quality level (or the alias -q:v)
+                        # see https://stackoverflow.com/a/10234065
+                        *["-qscale:v", "2"],
+                        # jpegapp reads jpegapp=sidecar=<hex> from this file. The
+                        # hex of one ride does not fit on the Windows command line.
+                        *bsf_args,
+                        # output
+                        output_template,
+                    ]
+                    self.run_ffmpeg_non_interactive(cmd)
+                finally:
+                    if not delete:
+                        try:
+                            os.remove(select_file.name)
+                        except FileNotFoundError:
+                            pass
+            return injected
+        finally:
+            _unlink_quiet(sidecar_path)
+            _unlink_quiet(bsf_path)
+
+    def has_jpegapp_bsf(self) -> bool:
+        """True when this ffmpeg provides jpegapp and its sidecar option."""
+        if self._has_jpegapp is not None:
+            return self._has_jpegapp
+        try:
+            completed = subprocess.run(
+                [self.ffmpeg_path, "-hide_banner", "-h", "bsf=jpegapp"],
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=20,
+            )
+            text = completed.stdout.decode("utf-8", "replace")
+            ok = "Unknown bitstream filter" not in text and "sidecar" in text.lower()
+        except (FileNotFoundError, subprocess.SubprocessError, OSError):
+            ok = False
+        self._has_jpegapp = ok
+        if ok:
+            LOG.debug("ffmpeg bitstream filter jpegapp is available")
+        return ok
+
+    def _write_jpeg_app_sidecar_temp(self, payloads: list[bytes]) -> Path:
+        from .exif_write import write_jpeg_app_sidecar
+
+        fd, name = tempfile.mkstemp(prefix="mly_jpegapp_", suffix=".bin")
+        os.close(fd)
+        path = Path(name)
+        try:
+            write_jpeg_app_sidecar(path, payloads)
+        except Exception:
+            _unlink_quiet(path)
+            raise
+        return path
+
+    def _jpeg_bsf_cli(self, sidecar: Path) -> tuple[list[str], Path]:
+        """Load ``jpegapp=sidecar=<hex>`` from a file via ``-/bsf:v``."""
+        text = "jpegapp=sidecar=" + sidecar.read_bytes().hex()
+        fd, name = tempfile.mkstemp(prefix="mly_jpegapp_bsf_", suffix=".txt")
+        os.close(fd)
+        path = Path(name)
+        try:
+            path.write_bytes(text.encode("ascii"))
+        except Exception:
+            _unlink_quiet(path)
+            raise
+        return ["-/bsf:v", str(path)], path
 
     @classmethod
     def sort_selected_samples(
