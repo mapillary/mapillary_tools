@@ -248,6 +248,7 @@ def sample_video(
     video_geotag_source: list[str] | None = None,
     interpolation_offset_time: float = 0.0,
     interpolation_use_gpx_start_time: bool = False,
+    source_frame_names: bool = constants.SOURCE_FRAME_NAMES,
 ) -> None:
     video_dir, video_list = _normalize_path(video_import_path, skip_subfolders)
 
@@ -344,6 +345,7 @@ def sample_video(
                     geotag_options=geotag_options,
                     duration_ratio=video_duration_ratio,
                     sample_sources=sample_sources,
+                    source_frame_names=source_frame_names,
                 )
             else:
                 assert 0 < video_sample_interval, (
@@ -1577,6 +1579,7 @@ def _sample_single_video_by_distance(
     duration_ratio: float = 1.0,
     # How the samples are geotagged (see _parse_sample_sources())
     sample_sources: T.Sequence[SourceOption] | None = None,
+    source_frame_names: bool = False,
 ) -> None:
     if geotag_options is None:
         geotag_options = [SourceOption(SourceType.NATIVE)]
@@ -1711,6 +1714,7 @@ def _sample_single_video_by_distance(
             frame_indices=set(sorted_sample_indices),
             stream_specifier=str(video_stream_idx),
             sample_aspect_ratio=video_stream.get("sample_aspect_ratio"),
+            source_frame_names=source_frame_names,
         )
 
         frame_samples = ffmpeglib.FFMPEG.sort_selected_samples(
@@ -1724,9 +1728,10 @@ def _sample_single_video_by_distance(
             assert len(sample_paths) == 1, (
                 "Expect 1 sample path at {frame_idx_1based} but got {sample_paths}"
             )
-            if idx + 1 != frame_idx_1based:
+            expected_idx = sorted_sample_indices[idx] if source_frame_names else idx + 1
+            if expected_idx != frame_idx_1based:
                 raise exceptions.MapillaryVideoError(
-                    f"Expect {sample_paths[0]} to be {idx + 1}th sample but got {frame_idx_1based}"
+                    f"Expect {sample_paths[0]} to be sample {expected_idx} but got {frame_idx_1based}"
                 )
 
         for (_, sample_paths), sample_idx in zip(frame_samples, sorted_sample_indices):

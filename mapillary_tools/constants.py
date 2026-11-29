@@ -99,6 +99,12 @@ VIDEO_SAMPLE_DISTANCE = float(os.getenv(_ENV_PREFIX + "VIDEO_SAMPLE_DISTANCE", 3
 VIDEO_DURATION_RATIO = float(os.getenv(_ENV_PREFIX + "VIDEO_DURATION_RATIO", 1))
 FFPROBE_PATH: str = os.getenv(_ENV_PREFIX + "FFPROBE_PATH", "ffprobe")
 FFMPEG_PATH: str = os.getenv(_ENV_PREFIX + "FFMPEG_PATH", "ffmpeg")
+# Distance samples stay sequentially numbered unless this is set. An external
+# tool that lines the JPEGs up with the video turns it on and reads the
+# 0-based source frame number from the filename.
+SOURCE_FRAME_NAMES: bool = _yes_or_no(
+    os.getenv(_ENV_PREFIX + "SOURCE_FRAME_NAMES", "NO")
+)
 EXIFTOOL_PATH: str = os.getenv(_ENV_PREFIX + "EXIFTOOL_PATH", "exiftool")
 IMAGE_DESCRIPTION_FILENAME = os.getenv(
     _ENV_PREFIX + "IMAGE_DESCRIPTION_FILENAME", "mapillary_image_description.json"
