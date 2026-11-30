@@ -619,7 +619,9 @@ class GPXVideoExtractor(BaseVideoExtractor):
                 f"Make sure that this {self.file_format} file was recorded at the same "
                 "time as the video"
             )
-            if video_gps_points:
+            # The video's GPS clock placed the track, or, when its GPS has no
+            # timestamps (or it has no GPS), --video_start_time did
+            if self._read_video_clock(video_gps_points) is not None:
                 advice += (
                     f". If it was, the {self.file_format} timestamps may be in the wrong time "
                     "zone (such as local time written as UTC), or the camera clock may be off"

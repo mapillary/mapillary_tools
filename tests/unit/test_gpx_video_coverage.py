@@ -427,6 +427,18 @@ class TestVideoWithoutGPSClock:
             "of the GPX timestamps"
         )
 
+    def test_start_time_two_hours_off_on_gps_without_timestamps(self, tmp_path):
+        """GPS positions without a clock do not place the track: the start time does"""
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", UNTIMED_TRACK)
+        with pytest.raises(exceptions.MapillaryOutsideGPXTrackError) as info:
+            self._extract(
+                tmp_path, video_path, A_UNIX_TIME, 30, start_time=A_UNIX_TIME + 7200
+            )
+        assert str(info.value).endswith(
+            ". If it was, check --video_start_time (in UTC) and the time zone "
+            "of the GPX timestamps"
+        )
+
     def test_start_time_within_the_track_is_silent(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING):
             self._extract(
