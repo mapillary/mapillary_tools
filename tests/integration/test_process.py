@@ -907,6 +907,7 @@ def test_process_video_geotag_source_with_gpx_outside_video(
         # Its first GPS timestamp is 23:44:42.590, a second before the rest
         # place the start of the video
         "image_time": "2019_11_18_23_44_43_613",
+        "video_end_time": "2019_11_18_23_44_55_750",
         "gpx_start_time": "2025_03_14_07_00_00_000",
         "gpx_end_time": "2025_03_14_07_01_33_624",
     }

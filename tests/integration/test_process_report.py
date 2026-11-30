@@ -329,13 +329,19 @@ def test_process_report_warns_of_a_gpx_ignored_for_the_video_gps(
     assert warning["filename"] == str(video_path.resolve())
     assert warning["type"] == "MapillaryGPXIgnoredWarning"
     assert f"The GPX track in {gpx_path} " in warning["message"]
+    # To the second
+    assert (
+        "(2019-11-18T23:44:44+00:00 to 2019-11-18T23:44:56+00:00)"
+        in (warning["message"])
+    )
     assert warning["message"].endswith(
-        ". Ignored the GPX track, and geotagged the video from its own GPS track "
-        "(the native source) instead"
+        ". This GPX file is ignored because it does not match the video. The "
+        "video's own GPS track is used instead"
     )
     assert warning["vars"] == {
         "source": "native",
         "image_time": "2019_11_18_23_44_43_613",
+        "video_end_time": "2019_11_18_23_44_55_750",
         "gpx_start_time": "2025_03_14_07_00_00_000",
         "gpx_end_time": "2025_03_14_07_01_33_624",
     }

@@ -154,20 +154,37 @@ class MapillaryGPXVideoStartUnknownError(MapillaryDescriptionError):
 # A geotagging error, so that the next geotag source gets its turn: a GPX track
 # that misses the capture time says nothing about the file itself
 class MapillaryOutsideGPXTrackError(MapillaryGeoTaggingError):
+    # When the video ends, as image_time says when it starts: for videos only,
+    # so that the vars of an image error stay as they were
+    video_end_time: T.Optional[str] = None
+
     def __init__(
-        self, message: str, image_time: str, gpx_start_time: str, gpx_end_time: str
+        self,
+        message: str,
+        image_time: str,
+        gpx_start_time: str,
+        gpx_end_time: str,
+        video_end_time: T.Optional[str] = None,
     ):
         super().__init__(message)
         self.image_time = image_time
         self.gpx_start_time = gpx_start_time
         self.gpx_end_time = gpx_end_time
+        if video_end_time is not None:
+            self.video_end_time = video_end_time
 
     def __reduce__(self):
         # Pickle with every argument, so that the error survives the trip back
         # from a worker process (video geotagging raises it in one)
         return (
             self.__class__,
-            (self.args[0], self.image_time, self.gpx_start_time, self.gpx_end_time),
+            (
+                self.args[0],
+                self.image_time,
+                self.gpx_start_time,
+                self.gpx_end_time,
+                self.video_end_time,
+            ),
         )
 
 
@@ -176,7 +193,8 @@ class MapillaryGPXIgnoredWarning(MapillaryProcessWarning):
     The GPX or NMEA track given for a video missed it (MapillaryOutsideGPXTrackError),
     and a later geotag source (**source**), such as the video's own GPS, geotagged
     it instead: the track was ignored. The times are those of the error, capture
-    times, under the same names.
+    times, under the same names: when the video starts and ends, and when the
+    track does.
     """
 
     def __init__(
@@ -186,10 +204,12 @@ class MapillaryGPXIgnoredWarning(MapillaryProcessWarning):
         image_time: str,
         gpx_start_time: str,
         gpx_end_time: str,
+        video_end_time: T.Optional[str] = None,
     ):
         super().__init__(message)
         self.source = source
         self.image_time = image_time
+        self.video_end_time = video_end_time
         self.gpx_start_time = gpx_start_time
         self.gpx_end_time = gpx_end_time
 
@@ -203,6 +223,7 @@ class MapillaryGPXIgnoredWarning(MapillaryProcessWarning):
                 self.image_time,
                 self.gpx_start_time,
                 self.gpx_end_time,
+                self.video_end_time,
             ),
         )
 

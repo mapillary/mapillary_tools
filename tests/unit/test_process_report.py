@@ -211,6 +211,7 @@ def test_a_gpx_ignored_warning_is_reported_with_its_times(tmp_path: Path):
         image_time="2023_01_17_10_00_00_000",
         gpx_start_time="2024_12_09_10_00_00_000",
         gpx_end_time="2024_12_09_10_05_00_000",
+        video_end_time="2023_01_17_10_10_00_000",
     )
     metadata = _video(tmp_path / "clip.360", ignored)
 
@@ -225,6 +226,7 @@ def test_a_gpx_ignored_warning_is_reported_with_its_times(tmp_path: Path):
         "vars": {
             "source": "native",
             "image_time": "2023_01_17_10_00_00_000",
+            "video_end_time": "2023_01_17_10_10_00_000",
             "gpx_start_time": "2024_12_09_10_00_00_000",
             "gpx_end_time": "2024_12_09_10_05_00_000",
         },

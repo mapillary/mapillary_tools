@@ -700,24 +700,27 @@ def _gpx_ignored_warning(
     """
     The warning for the video **video_path**, which the track of the source
     **gpx_option** missed (**miss**), and the source **option** geotagged
-    instead: what the miss says, then what was used in place of the track
+    instead: what the miss says, then that the track file is ignored, and what
+    is used in its place
     """
     geotag = _build_video_geotag(option)
     if isinstance(geotag, geotag_videos_from_gpx.GeotagVideosFromGPX):
         # Another track file (GeotagVideosFromNMEA is one too)
         used = (
-            f"the {geotag.extractor_class.file_format} track in "
+            f"The {geotag.extractor_class.file_format} track in "
             f"{geotag.source_path.resolve(video_path)}"
         )
     else:
-        used = f"its own GPS track (the {option.source.value} source)"
+        used = "The video's own GPS track"
     track = gpx_option.source.value.upper()
     return exceptions.MapillaryGPXIgnoredWarning(
-        f"{miss}. Ignored the {track} track, and geotagged the video from {used} instead",
+        f"{miss}. This {track} file is ignored because it does not match the video. "
+        f"{used} is used instead",
         source=option.source.value,
         image_time=miss.image_time,
         gpx_start_time=miss.gpx_start_time,
         gpx_end_time=miss.gpx_end_time,
+        video_end_time=miss.video_end_time,
     )
 
 

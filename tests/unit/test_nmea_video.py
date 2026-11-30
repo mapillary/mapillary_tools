@@ -324,8 +324,8 @@ class TestGeotagVideosFromNMEA:
         assert isinstance(ignored, exceptions.MapillaryGPXIgnoredWarning)
         assert str(ignored).startswith(f"The NMEA track in {nmea} ")
         assert str(ignored).endswith(
-            ". Ignored the NMEA track, and geotagged the video from its own GPS "
-            "track (the native source) instead"
+            ". This NMEA file is ignored because it does not match the video. The "
+            "video's own GPS track is used instead"
         )
 
 
