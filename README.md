@@ -105,8 +105,9 @@ mapillary_tools supports videos (.mp4, .360) that contain any of the following t
   - [DR900X Plus](https://shop.blackvue.com/product/dr900x-2ch-plus/)
 - Novatek-based dashcams, such as Viofo, Vantrue and Anker Roav dashcams
 
-Other videos can be geotagged from the GPS that [ExifTool](https://exiftool.org/) reads, if it is installed,
-or from a GPX or NMEA track recorded along with them (see [Geotagging with GPX](#geotagging-with-gpx)).
+Other videos can be geotagged from the GPS that [ExifTool](https://exiftool.org/) reads, if it is installed
+(`mapillary_tools install_exiftool` installs it), or from a GPX or NMEA track recorded along with them (see
+[Geotagging with GPX](#geotagging-with-gpx)).
 
 # Installation
 
@@ -471,9 +472,11 @@ BlackVue and others. No pattern: it reads the video itself
 * `exiftool_runtime`: execute exiftool on the video file. Pattern: `%f`
 
 Notes:
-* `exiftool_runtime` only works if exiftool is installed on the system. You can find it at https://exiftool.org/ or through
-your software manager. If exiftool is installed, but is not in the default execution path, it is
-possible to specify its location by setting the environment variable `MAPILLARY_TOOLS_EXIFTOOL_PATH`.
+* `exiftool_runtime` only works if exiftool is installed. `mapillary_tools install_exiftool` downloads the ExifTool
+release that this version of mapillary_tools pins (outside Windows, it runs with the Perl on the `PATH`). You can also
+find it at https://exiftool.org/ or through your software manager. mapillary_tools runs the exiftool that the
+environment variable `MAPILLARY_TOOLS_EXIFTOOL_PATH` names, if it is set, or else the one that `install_exiftool`
+installed, or else the one on the `PATH`. It never downloads ExifTool by itself.
 * Patterns are case-sensitive or not depending on the file system: `%g.gpx` matches both `basename.gpx` and
 `basename.GPX` on Windows and, by default, on macOS, but not on Linux.
 * If both `--video_geotag_source` and `--geotag_source` are specified, the `--video_geotag_source` sources are tried
