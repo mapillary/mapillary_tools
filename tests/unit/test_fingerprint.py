@@ -96,3 +96,17 @@ def test_combine_fingerprints_depends_on_the_order():
 )
 def test_is_fingerprint(value, expected):
     assert fingerprint.is_fingerprint(value) is expected
+
+
+def test_part_fingerprint():
+    file_fingerprint = "0123456789abcdef0123456789abcdef"
+    parts = {
+        fingerprint.part_fingerprint(file_fingerprint, part)
+        for part in ["1000-8000", "21000-28000"]
+    }
+    assert len(parts) == 2
+    assert all(fingerprint.is_fingerprint(part) for part in parts)
+    assert file_fingerprint not in parts
+    assert fingerprint.part_fingerprint(
+        "f" * 32, "1000-8000"
+    ) != fingerprint.part_fingerprint(file_fingerprint, "1000-8000")

@@ -313,7 +313,12 @@ Images are placed on the track by their capture time; videos by the times of the
   of another segment in between. Where the start or the end of the video falls in such a gap, the fixes on its far
   side are left out, and the video has no position until the first fix after the gap (or after the last one before
   it). The track of a video without a GPS clock that lasts twice as long as the video or more may be that of a
-  timelapse, and keeps no gap. Sampling (`video_process`) still places frames across these gaps.
+  timelapse, and keeps no gap.
+  `upload` uploads such a video in pieces, one sequence for each part of the track between the gaps, cut from the
+  video at its keyframes, without re-encoding it and without the video in the gaps. A part that fails a check of
+  `process`, such as the stationary check, is left out. A video that cannot be cut, or whose keyframes are so far
+  apart that the pieces would upload more than the whole video, is uploaded whole, as one sequence. Sampling
+  (`video_process`) still places frames across these gaps.
 - If the camera and GPS clocks differ, `--interpolation_offset_time N` adds N seconds to the capture times before
   placing them. It moves videos geotagged from a track too: in a folder with images and videos, an offset that
   fixes the image camera clock can push the videos off their tracks. Process the images alone with
@@ -427,7 +432,8 @@ Gotchas:
 - Uploading a folder of zip files also needs a description file: pass the one of the zipped images with
   `--desc_path`.
 - `--delete_after_upload` deletes each image, video and zip file once Mapillary has confirmed that its upload
-  finished: an image when its whole sequence has. **Files will be automatically deleted after they are uploaded.
+  finished: an image when its whole sequence has, and a video uploaded in pieces when all its pieces have, in the
+  same run. **Files will be automatically deleted after they are uploaded.
   If something goes wrong, the original files cannot be restored.** It keeps the files that fail to process or
   upload, the files skipped as uploaded before (as found in the upload history), and the files that are not
   uploaded themselves, such as GPX tracks and the description file. It deletes nothing with `--dry_run` or

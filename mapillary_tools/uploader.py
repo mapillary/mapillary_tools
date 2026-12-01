@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import queue
 import struct
@@ -144,6 +145,13 @@ class SequenceProgress(T.TypedDict, total=False):
     # Path to the image/video/zip
     import_path: str
 
+    # A video uploaded in pieces, one for each part of its track between gaps
+    # (see types.VideoMetadata.track_gaps), each a sequence of its own: the
+    # 0-based index of the piece, and the keys of all its pieces, in order
+    # (their spans along the video, in milliseconds)
+    video_piece_idx: int
+    video_piece_keys: list[str]
+
 
 class Progress(SequenceProgress, UploaderProgress):
     pass
@@ -245,6 +253,11 @@ class EventEmitter:
 class UploadResult:
     result: str | None = None
     error: Exception | None = None
+    # The upload of a piece of a video (see
+    # VideoUploader._upload_video_in_pieces()): which piece, from 0, and the
+    # keys of all the pieces of the video, as in SequenceProgress
+    video_piece_idx: int | None = None
+    video_piece_keys: list[str] | None = None
 
 
 class VideoUploader:
@@ -267,23 +280,181 @@ class VideoUploader:
                 "sequence_md5sum": upload_key([video_metadata.filename]),
             }
 
+            parts = [
+                part
+                for part in types.split_track_at_gaps(
+                    video_metadata.points, video_metadata.track_gaps
+                )
+                if len(part) >= 2
+            ]
+            if 2 <= len(parts):
+                yield from cls._upload_video_in_pieces(
+                    mly_uploader, video_metadata, parts, progress
+                )
+                continue
+
             try:
                 with cls.build_camm_stream(video_metadata) as camm_fp:
-                    # Upload the mp4 stream
-                    file_handle = mly_uploader.upload_stream(
-                        T.cast(T.IO[bytes], camm_fp),
-                        progress=T.cast(T.Dict[str, T.Any], progress),
-                    )
-
-                cluster_id = mly_uploader.finish_upload(
-                    file_handle,
-                    api_v4.ClusterFileType.CAMM,
-                    progress=T.cast(T.Dict[str, T.Any], progress),
-                )
+                    cluster_id = cls._upload_and_finish(mly_uploader, camm_fp, progress)
             except Exception as ex:
                 yield video_metadata, UploadResult(error=ex)
             else:
                 yield video_metadata, UploadResult(result=cluster_id)
+
+    @classmethod
+    def _upload_and_finish(
+        cls,
+        mly_uploader: Uploader,
+        camm_fp: T.IO[bytes] | io.IOBase,
+        progress: SequenceProgress,
+    ) -> str:
+        file_handle = mly_uploader.upload_stream(
+            T.cast(T.IO[bytes], camm_fp),
+            progress=T.cast(T.Dict[str, T.Any], progress),
+        )
+        return mly_uploader.finish_upload(
+            file_handle,
+            api_v4.ClusterFileType.CAMM,
+            progress=T.cast(T.Dict[str, T.Any], progress),
+        )
+
+    @classmethod
+    def _upload_video_in_pieces(
+        cls,
+        mly_uploader: Uploader,
+        video_metadata: types.VideoMetadata,
+        parts: T.Sequence[T.Sequence[geo.Point]],
+        progress: SequenceProgress,
+    ) -> T.Generator[tuple[types.VideoMetadata, UploadResult], None, None]:
+        """
+        Upload a video in pieces, one for each part of its track between gaps
+        (see types.VideoMetadata.track_gaps), each a sequence of its own: the
+        video from the sync sample before the first point of the part to the
+        one after its last (see simple_mp4_builder.transform_mp4_cut()), with
+        the CAMM track of the part. Each piece reads its own samples of the
+        video only, and the video in the gaps is not uploaded.
+
+        Upload the video whole, as one sequence, if it cannot be cut, or if
+        its sync samples are so far apart that the pieces would upload more
+        than the whole video.
+
+        Each piece yields its result, with its index and the keys of all the
+        pieces (see UploadResult).
+        """
+        name = video_metadata.filename.name
+        keys = [_video_piece_key(part) for part in parts]
+        # Yielded once the video is closed, so that it can be deleted once it
+        # is uploaded (see upload.upload()), which no file open on Windows can
+        last_result: UploadResult
+        with video_metadata.filename.open("rb") as src_fp:
+            try:
+                camm_info = cls.prepare_camm_info(video_metadata)
+                try:
+                    cuts = cls._cut_pieces(src_fp, name, camm_info, parts)
+                    if cuts is None:
+                        whole = simple_mp4_builder.transform_mp4(
+                            src_fp, camm_builder.camm_sample_generator2(camm_info)
+                        )
+                except camm_builder.SampleDurationOverflowError as ex:
+                    raise GPSPointsTooFarApartError(f"{name}: {ex}") from ex
+                if cuts is None:
+                    last_result = UploadResult(
+                        result=cls._upload_and_finish(mly_uploader, whole, progress)
+                    )
+            except Exception as ex:
+                last_result = UploadResult(error=ex)
+                cuts = None
+
+            if cuts is not None:
+                LOG.info(
+                    "%s: Uploading the video in %d pieces, one sequence for each part of its track between gaps",
+                    name,
+                    len(cuts),
+                )
+                for piece_idx, cut in enumerate(cuts):
+                    piece_progress: SequenceProgress = {
+                        **progress,
+                        "sequence_md5sum": upload_key(
+                            [video_metadata.filename], part=keys[piece_idx]
+                        ),
+                        "video_piece_idx": piece_idx,
+                        "video_piece_keys": keys,
+                    }
+                    last_result = UploadResult(
+                        video_piece_idx=piece_idx, video_piece_keys=keys
+                    )
+                    try:
+                        last_result.result = cls._upload_and_finish(
+                            mly_uploader, cut.stream, piece_progress
+                        )
+                    except Exception as ex:
+                        last_result.error = ex
+                    if piece_idx + 1 < len(cuts):
+                        yield video_metadata, last_result
+
+        yield video_metadata, last_result
+
+    @classmethod
+    def _cut_pieces(
+        cls,
+        src_fp: T.BinaryIO,
+        name: str,
+        camm_info: camm_parser.CAMMInfo,
+        parts: T.Sequence[T.Sequence[geo.Point]],
+    ) -> list[simple_mp4_builder.MP4Cut] | None:
+        """
+        Cut the video into the pieces of its parts, with the measurements of
+        **camm_info** within each, or return None if it cannot be cut, or if
+        the pieces would upload more of it than all of it. The video is then
+        uploaded whole, as it would be without gaps, also where cutting it
+        fails in a way that it should not
+        """
+        cuts: list[simple_mp4_builder.MP4Cut] = []
+        try:
+            header = simple_mp4_builder.MP4Header.read(src_fp)
+            whole = simple_mp4_builder.transform_mp4_cut(src_fp, header, 0, math.inf)
+            for part in parts:
+                start, end = part[0].time, part[-1].time
+                part_camm_info = _camm_info_between(camm_info, start, end)
+
+                def sample_generator_factory(
+                    cut_start: float, part_camm_info=part_camm_info
+                ):
+                    return camm_builder.camm_sample_generator2(
+                        _shift_camm_info(part_camm_info, -cut_start)
+                    )
+
+                cuts.append(
+                    simple_mp4_builder.transform_mp4_cut(
+                        src_fp, header, start, end, sample_generator_factory
+                    )
+                )
+        except camm_builder.SampleDurationOverflowError:
+            # The whole video has the points of the pieces
+            raise
+        except Exception as ex:
+            LOG.warning(
+                "%s: Uploading the video whole, as one sequence: it cannot be cut at the gaps of its track: %s",
+                name,
+                ex
+                if isinstance(ex, simple_mp4_builder.MP4CutError)
+                else f"{type(ex).__name__}: {ex}",
+            )
+            return None
+
+        # The pieces overlap where the sync samples of the video are further
+        # apart than the gaps are long
+        whole_duration = whole.end - whole.start
+        pieces_duration = sum(cut.end - cut.start for cut in cuts)
+        if whole_duration < pieces_duration:
+            LOG.warning(
+                "%s: Uploading the video whole, as one sequence: its sync samples are so far apart that its pieces between the gaps of its track would upload %.1f seconds of it, more than all of it (%.1f seconds)",
+                name,
+                pieces_duration,
+                whole_duration,
+            )
+            return None
+        return cuts
 
     @classmethod
     @contextmanager
@@ -368,6 +539,60 @@ class VideoUploader:
                     camm_info.magn = gopro_info.magn or []
 
         return camm_info
+
+
+def _video_piece_key(part: T.Sequence[geo.Point]) -> str:
+    """
+    The key of the piece of a video for a part of its track: its span, in
+    milliseconds of video, as the description gives the times of its points
+    """
+
+    def milliseconds(t: float) -> int:
+        # Rounded first, so that a time read back from the description,
+        # such as 0.503 for 503 milliseconds, gives the same key
+        return int(round(t * 1000, 6))
+
+    return f"{milliseconds(part[0].time)}-{milliseconds(part[-1].time)}"
+
+
+def _camm_info_between(
+    camm_info: camm_parser.CAMMInfo, start: float, end: float
+) -> camm_parser.CAMMInfo:
+    """The CAMM info with the measurements from **start** to **end** only"""
+
+    def between(measurements):
+        if measurements is None:
+            return None
+        return [m for m in measurements if start <= m.time <= end]
+
+    return dataclasses.replace(
+        camm_info,
+        gps=between(camm_info.gps),
+        mini_gps=between(camm_info.mini_gps),
+        accl=between(camm_info.accl),
+        gyro=between(camm_info.gyro),
+        magn=between(camm_info.magn),
+    )
+
+
+def _shift_camm_info(
+    camm_info: camm_parser.CAMMInfo, offset: float
+) -> camm_parser.CAMMInfo:
+    """The CAMM info with every measurement moved by **offset** seconds"""
+
+    def shift(measurements):
+        if measurements is None:
+            return None
+        return [dataclasses.replace(m, time=m.time + offset) for m in measurements]
+
+    return dataclasses.replace(
+        camm_info,
+        gps=shift(camm_info.gps),
+        mini_gps=shift(camm_info.mini_gps),
+        accl=shift(camm_info.accl),
+        gyro=shift(camm_info.gyro),
+        magn=shift(camm_info.magn),
+    )
 
 
 class ZipUploader:
@@ -1058,6 +1283,10 @@ class Uploader:
                 name = f"sequence_{sequence_uuid}/{Path(import_path).name}"
         else:
             name = Path(import_path or "unknown").name
+        piece_idx = T.cast(T.Union[int, None], progress.get("video_piece_idx"))
+        piece_keys = T.cast(T.Union[list, None], progress.get("video_piece_keys"))
+        if piece_idx is not None and piece_keys is not None:
+            name = f"{name} (piece {piece_idx + 1} of {len(piece_keys)})"
         return name
 
     def _chunk_with_progress_emitted(
@@ -1144,17 +1373,21 @@ class Uploader:
         return session_key
 
 
-def upload_key(paths: T.Iterable[Path]) -> str:
+def upload_key(paths: T.Iterable[Path], part: str | None = None) -> str:
     """
     The key of an upload of these files in its progress events: the same files
     give the same key, also in another run, so that the progress of an upload
     started again is counted once. Computed from the file paths: no file is
-    read.
+    read. A **part** of them uploaded on its own, such as a piece of a video,
+    has a key of its own.
     """
     hasher = hashlib.blake2b(digest_size=16)
     for path in paths:
         hasher.update(os.fsencode(os.path.abspath(path)))
         hasher.update(b"\0")
+    if part is not None:
+        hasher.update(b"\0")
+        hasher.update(part.encode("utf-8"))
     return hasher.hexdigest()
 
 

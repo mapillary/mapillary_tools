@@ -66,6 +66,18 @@ def combine_fingerprints(fingerprints: T.Iterable[str]) -> str:
     return hasher.hexdigest()
 
 
+def part_fingerprint(file_fingerprint: str, part: str) -> str:
+    """
+    Return a fingerprint for a part of a file, such as a piece of a video
+    uploaded on its own, named by **part**
+    """
+    hasher = hashlib.blake2b(digest_size=16, person=_PERSONALIZATION)
+    hasher.update(file_fingerprint.encode("ascii"))
+    hasher.update(b"\0")
+    hasher.update(part.encode("utf-8"))
+    return hasher.hexdigest()
+
+
 _LOWERCASE_HEXDIGITS = frozenset("0123456789abcdef")
 
 

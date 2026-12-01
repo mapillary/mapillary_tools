@@ -83,7 +83,7 @@ class Command:
         if delete_after_upload:
             group.add_argument(
                 "--delete_after_upload",
-                help="Delete each image, video and zip file from the disk once Mapillary has confirmed that its upload finished. An image is deleted only when its whole sequence has finished. Kept: files that fail to process or upload, files skipped because the upload history says they were uploaded before, and files that are not uploaded themselves, such as GPX tracks and the description file. Nothing is deleted with --dry_run or --nofinish. WARNING: Files will be automatically deleted after they are uploaded. If something goes wrong, the original files cannot be restored.",
+                help="Delete each image, video and zip file from the disk once Mapillary has confirmed that its upload finished. An image is deleted only when its whole sequence has finished, and a video uploaded in pieces only when all its pieces have. Kept: files that fail to process or upload, files skipped because the upload history says they were uploaded before, and files that are not uploaded themselves, such as GPX tracks and the description file. Nothing is deleted with --dry_run or --nofinish. WARNING: Files will be automatically deleted after they are uploaded. If something goes wrong, the original files cannot be restored.",
                 action="store_true",
                 default=False,
                 required=False,

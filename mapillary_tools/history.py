@@ -54,6 +54,8 @@ class UploadedFilesLookup(T.Protocol):
         self, path: Path, fingerprints: dict[Path, str] | None = None
     ) -> str | None: ...
 
+    def is_recorded(self, file_fingerprint: str) -> bool: ...
+
     def last_uploaded_at(self, file_fingerprint: str) -> float | None: ...
 
     def add(
@@ -88,9 +90,13 @@ class UploadedFiles:
             file_fingerprint = fingerprint.fingerprint_file(path)
             if fingerprints is not None:
                 fingerprints[path] = file_fingerprint
-        if file_fingerprint not in self.uploaded_at:
+        if not self.is_recorded(file_fingerprint):
             return None
         return file_fingerprint
+
+    def is_recorded(self, file_fingerprint: str) -> bool:
+        """Whether a file of the fingerprint was uploaded"""
+        return file_fingerprint in self.uploaded_at
 
     def last_uploaded_at(self, file_fingerprint: str) -> float | None:
         return self.uploaded_at.get(file_fingerprint)

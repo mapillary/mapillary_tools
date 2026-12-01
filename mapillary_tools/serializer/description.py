@@ -204,7 +204,7 @@ VideoDescriptionSchema = {
         },
         "MAPGPSTrackGaps": {
             "type": "array",
-            "description": "Gaps of the track inside the video, where the GPS was lost: the track says nothing of where the video was in them",
+            "description": "Gaps of the track inside the video, where the GPS was lost: the track says nothing of where the video was in them. The video is uploaded in pieces, one sequence for each part of the track between them, without the video in the gaps",
             "items": {
                 "type": "array",
                 "description": "Time offsets of the track points on either side of the gap, in milliseconds, relative to the beginning of the video",
