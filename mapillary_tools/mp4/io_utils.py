@@ -27,6 +27,11 @@ class ChainedIO(io.IOBase):
         self._offset_after_seek_end = 0
         self._idx = 0
 
+    @property
+    def streams(self) -> T.Sequence[io.IOBase]:
+        """The streams chained, in order"""
+        return self._streams
+
     def _seek_next_stream(self) -> None:
         """
         seek to the end of the current stream, and seek to the beginning of the next stream
@@ -143,6 +148,19 @@ class SlicedIO(io.IOBase):
         self._begin_offset = offset
         self._rel_offset = 0
         self._size = size
+
+    @property
+    def source(self) -> T.BinaryIO:
+        return self._source
+
+    @property
+    def offset(self) -> int:
+        """Where the slice starts in the source"""
+        return self._begin_offset
+
+    @property
+    def size(self) -> int:
+        return self._size
 
     def read(self, n: int = -1) -> bytes:
         if self._rel_offset < self._size:

@@ -38,6 +38,7 @@ from . import (
     config,
     constants,
     exif_write,
+    fingerprint,
     geo,
     history,
     telemetry,
@@ -48,7 +49,7 @@ from . import (
 )
 from .camm import camm_builder, camm_parser
 from .gpmf import gpmf_parser
-from .mp4 import simple_mp4_builder
+from .mp4 import io_utils, simple_mp4_builder
 from .serializer.description import (
     desc_file_to_exif,
     DescriptionJSONSerializer,
@@ -1134,8 +1135,7 @@ class Uploader:
             # to prevent resuming from previous uploads
             session_key = f"{_prefixed_uuid4()}"
         else:
-            fp.seek(0, io.SEEK_SET)
-            session_key = utils.md5sum_fp(fp).hexdigest()
+            session_key = _stream_key(fp)
 
         filetype = progress.get("file_type")
         if filetype is not None:
@@ -1376,6 +1376,42 @@ _SUFFIX_MAP: dict[api_v4.ClusterFileType | types.FileType, str] = {
     types.FileType.GOPRO: ".mp4",
     types.FileType.VIDEO: ".mp4",
 }
+
+
+def _stream_key(fp: T.IO[bytes]) -> str:
+    """
+    A key of the stream, to resume its upload where it stopped (see
+    upload_api_v4): a checksum of the stream. A stream chained from slices of
+    files, as that of a video with its CAMM track (see
+    simple_mp4_builder.transform_mp4()), is keyed by the fingerprints of the
+    files (see fingerprint.py), where the slices are in them, and the checksum
+    of its other bytes, instead of the bytes of the slices: the video is then
+    read once, to upload it, rather than once for its checksum and once more
+    to upload it. A file changed in place outside the blocks of its
+    fingerprint, with its slices where they were, gives the same key, and the
+    upload of the file before the change resumes; a file changed only outside
+    the slices, such as in metadata that is not uploaded, may give another.
+    """
+    if not isinstance(fp, io_utils.ChainedIO):
+        fp.seek(0, io.SEEK_SET)
+        return utils.md5sum_fp(fp).hexdigest()
+
+    md5 = hashlib.md5()
+    source_fingerprints: dict[int, str] = {}
+    for stream in fp.streams:
+        if isinstance(stream, io_utils.SlicedIO):
+            source = id(stream.source)
+            if source not in source_fingerprints:
+                source_fingerprints[source] = fingerprint.fingerprint_fp(stream.source)
+            md5.update(
+                f"slice {source_fingerprints[source]} {stream.offset} {stream.size}\n".encode()
+            )
+        else:
+            stream.seek(0, io.SEEK_SET)
+            data = stream.read()
+            md5.update(f"bytes {len(data)}\n".encode())
+            md5.update(data)
+    return md5.hexdigest()
 
 
 def _suffix_session_key(

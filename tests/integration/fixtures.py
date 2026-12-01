@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -220,12 +221,10 @@ def validate_and_extract_zip(zip_path: Path) -> list[dict]:
 
 
 def validate_and_extract_camm(video_path: Path) -> list[dict]:
-    with video_path.open("rb") as fp:
-        upload_md5sum = utils.md5sum_fp(fp).hexdigest()
-
-    assert f"mly_tools_{upload_md5sum}.mp4" == video_path.name, (
-        video_path.name,
-        upload_md5sum,
+    # Keyed by the fingerprint of the source video, not by a checksum of the
+    # upload (see uploader._stream_key)
+    assert re.fullmatch(r"mly_tools_[0-9a-f]{32}\.mp4", video_path.name), (
+        video_path.name
     )
 
     return run_process_for_descs(
