@@ -12,12 +12,22 @@ fix, for many clips and hours:
 
     1717236900,A,47.376900,8.541700,9000,1250,-81,9,40,NO20240601-121500-000123F.MP4,0,0,0
 
-The columns are the Unix time (UTC), the fix status (A: valid), the latitude and the
-longitude in degrees, the course in centidegrees, the speed in cm/s, three unknown
-values, the clip being recorded, and three unknown values. Rows that are not valid
-fixes have no position, or a placeholder time (0, -28801, the start of 2021), or
-null island. Some cameras write such rows, naming the clip, until they have a fix.
-Others write none, or name no clip in them ("0").
+The columns are the Unix time of the fix, the fix status (A: valid), the latitude and
+the longitude in degrees, the course in centidegrees, the speed in cm/s, three
+unknown values, the clip being recorded, and three unknown values. Rows that are not
+valid fixes have no position, or a placeholder time (0, -28801, the start of 2021),
+or null island. Some cameras write such rows, naming the clip, until they have a
+fix. Others write none, or name no clip in them ("0").
+
+The Unix time is UTC on some cameras, and 8 hours behind UTC on others, whose
+firmware takes the UTC time of the GPS for the local time of China (UTC+8). The
+file name of a clip tells which: it is the time of the camera's clock at the start
+of the clip, in local time, so the difference from the time of its first fix is
+the time zone where it was recorded, once the log's time is UTC. Time zones are
+within about 3 hours of the solar time of their longitude, and the two clocks are
+8 hours apart, so at most one gives a zone that fits. A clip whose name fits
+neither, as when the camera's clock was not set, takes the clock that most of the
+other clips in the logs fit. If none fits, the log is not used.
 
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
@@ -35,10 +45,13 @@ next line of the log is "$V02".
 
 from __future__ import annotations
 
+import collections
+import datetime
 import functools
 import logging
 import math
 import os
+import re
 import typing as T
 from pathlib import Path
 
@@ -74,18 +87,43 @@ _AFTER_CLIP = "clip"
 # they are not of the clip as it is (e.g. a timelapse)
 _MAX_EXCESS_SECONDS = 5.0
 
+# The seconds to add to the times of a log to make them UTC: none, or 8 hours
+# if the camera takes the UTC time of its GPS for the local time of China
+_CLOCK_SHIFTS = (0, 8 * 3600)
+
+# Time zones are within about 3 hours of the solar time of their longitude (most
+# in west China: UTC+8 at 74°E, where the sun says UTC+5), and from UTC-12 to
+# UTC+14
+_MAX_ZONE_FROM_SOLAR_HOURS = 4.0
+_MIN_ZONE_HOURS = -12.0
+_MAX_ZONE_HOURS = 14.0
+
+# The time of the camera's clock at the start of a clip, in its file name
+# (NO20240601-121500-000123F.MP4)
+_CLIP_CLOCK_PATTERN = re.compile(r"[a-z]*(\d{8}-\d{6})(?!\d)")
+
 
 class _Row(T.NamedTuple):
     # (Unix time, latitude, longitude), or None if the row is not a valid fix
     fix: tuple[int, float, float] | None
 
 
+class _LogIndex(T.NamedTuple):
+    # The byte ranges of the runs of lines that name each clip, and where each
+    # run is (see _AFTER_HEADER)
+    runs: dict[str, list[tuple[int, int, str]]]
+    # The seconds to add to the times of each clip to make them UTC, as its
+    # file name tells (see _clock_shift_of_clip), for the clips whose name tells
+    clock_shifts: dict[str, int]
+
+
 def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
     """
     Return the GPS points of the clip from the logs in its folder, sorted by time,
     or None if there are no logs, no valid fixes of the clip in them, or they do
-    not fit the clip. Point time is the time in the video, and epoch_time is the
-    Unix time of the fix.
+    not fit the clip, or the clip names in them do not tell whether their times are
+    UTC. Point time is the time in the video, and epoch_time is the Unix time of
+    the fix, in UTC.
     """
     folder = video_path.parent
     try:
@@ -100,14 +138,18 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
     # The rows of the clip in the order the camera wrote them, which may be
     # continued in the next log, and whether they are the first rows that the
     # camera wrote after it started logging
+    key = video_path.stem.casefold()
     rows: list[_Row] = []
     first_logged: bool | None = None
+    indices: list[_LogIndex] = []
     for log_path in log_paths:
         try:
-            clip_rows, begins = _read_clip_rows(log_path, video_path.stem.casefold())
+            index = _load_index(log_path)
+            clip_rows, begins = _read_clip_rows(log_path, index, key)
         except OSError as ex:
             LOG.warning("Unable to read the GPS log %s: %s", log_path, ex)
             continue
+        indices.append(index)
         if first_logged is None and begins is not None:
             first_logged = begins == _AFTER_HEADER
         rows.extend(clip_rows)
@@ -148,6 +190,20 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
         )
         return None
 
+    clock_shift = _clock_shift(key, indices)
+    if clock_shift is None:
+        LOG.warning(
+            "Ignoring the GPS log of %s: some 70mai cameras log the GPS time 8 hours behind UTC, and the clip names in the log, which have the time of the camera's clock, do not tell whether this one does",
+            video_path.name,
+        )
+        return None
+    if clock_shift:
+        LOG.debug(
+            "Adding %d hours to the times of %s in the GPS log",
+            clock_shift // 3600,
+            video_path.name,
+        )
+
     if no_fix_at_start or (
         first_logged and not no_fix_at_end and _MAX_MISSING_SECONDS < duration - span
     ):
@@ -163,7 +219,7 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
             lon=fixes[t][1],
             alt=None,
             angle=None,
-            epoch_time=float(t),
+            epoch_time=float(t + clock_shift),
             fix=None,
             precision=None,
             ground_speed=None,
@@ -192,14 +248,19 @@ def _find_log_paths(folder: Path, mtime_ns: int) -> list[Path]:
     return [folder / name for name in sorted(names, key=str.casefold)]
 
 
-def _read_clip_rows(log_path: Path, key: str) -> tuple[list[_Row], str | None]:
+def _load_index(log_path: Path) -> _LogIndex:
+    stat = log_path.stat()
+    return _index_log(log_path, stat.st_size, stat.st_mtime_ns)
+
+
+def _read_clip_rows(
+    log_path: Path, index: _LogIndex, key: str
+) -> tuple[list[_Row], str | None]:
     """
     The rows of the clip in the log, and where their first run is in it (see
     _AFTER_HEADER), or None if the log has no rows of the clip
     """
-    stat = log_path.stat()
-    index = _index_log(log_path, stat.st_size, stat.st_mtime_ns)
-    runs = index.get(key)
+    runs = index.runs.get(key)
     if not runs:
         return [], None
 
@@ -215,41 +276,110 @@ def _read_clip_rows(log_path: Path, key: str) -> tuple[list[_Row], str | None]:
 
 
 @functools.lru_cache(maxsize=16)
-def _index_log(
-    log_path: Path, size: int, mtime_ns: int
-) -> dict[str, list[tuple[int, int, str]]]:
+def _index_log(log_path: Path, size: int, mtime_ns: int) -> _LogIndex:
     """
     Index the log by clip: the byte ranges of the runs of lines that name each
-    clip, and where each run is (see _AFTER_HEADER). A log may be tens of MB and
-    is read by every clip it covers, so it is read once. The size and the
-    modification time of the log are part of the cache key
+    clip, where each run is (see _AFTER_HEADER), and the clock that the name of
+    each clip tells. A log may be tens of MB and is read by every clip it covers,
+    so it is read once. The size and the modification time of the log are part
+    of the cache key
     """
-    index: dict[str, list[tuple[int, int, str]]] = {}
+    runs: dict[str, list[tuple[int, int, str]]] = {}
+    # The time and the longitude of the first fix of each clip
+    first_fixes: dict[str, tuple[int, float]] = {}
 
     with log_path.open("rb") as fp:
         offset = 0
         run_name: bytes | None = None
+        run_key: str | None = None
         run_start = 0
         run_where = position = _AFTER_CLIP
         for line in fp:
             fields = line.split(b",", _CLIP_COLUMN + 1)
             name = fields[_CLIP_COLUMN] if _CLIP_COLUMN < len(fields) - 1 else None
             if name != run_name:
-                key = None if run_name is None else _clip_key(run_name)
-                if key is not None:
-                    index.setdefault(key, []).append((run_start, offset, run_where))
+                if run_key is not None:
+                    runs.setdefault(run_key, []).append((run_start, offset, run_where))
                     position = _AFTER_CLIP
                 run_name = name
+                run_key = None if name is None else _clip_key(name)
                 run_start = offset
                 run_where = position
+            if run_key is not None and run_key not in first_fixes:
+                row = _parse_row(line)
+                if row is not None and row.fix is not None:
+                    first_fixes[run_key] = (row.fix[0], row.fix[2])
             if line.startswith(b"$"):
                 position = _AFTER_HEADER
             offset += len(line)
-        key = None if run_name is None else _clip_key(run_name)
-        if key is not None:
-            index.setdefault(key, []).append((run_start, offset, run_where))
+        if run_key is not None:
+            runs.setdefault(run_key, []).append((run_start, offset, run_where))
 
-    return index
+    clock_shifts: dict[str, int] = {}
+    for key, (unix_time, lon) in first_fixes.items():
+        shift = _clock_shift_of_clip(key, unix_time, lon)
+        if shift is not None:
+            clock_shifts[key] = shift
+
+    return _LogIndex(runs=runs, clock_shifts=clock_shifts)
+
+
+def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
+    """
+    The seconds to add to the time of the first fix of a clip, at the longitude,
+    to make it UTC, as the name of the clip tells: the shift that makes the time
+    of the camera's clock in the name a time zone of the longitude. None if the
+    name has no time, or no shift makes it one, as when the clock was not set to
+    the local time
+
+    The clip starts at 12:15 at 8.5°E: a log at 10:15 is UTC (zone UTC+2), and a
+    log at 02:15 is 8 hours behind it
+
+    >>> _clock_shift_of_clip("no20240601-121500-000123f", 1717236900, 8.5)
+    0
+    >>> _clock_shift_of_clip("no20240601-121500-000123f", 1717236900 - 8 * 3600, 8.5)
+    28800
+    >>> _clock_shift_of_clip("no20210101-000000-000123f", 1717236900, 8.5) is None
+    True
+    """
+    match = _CLIP_CLOCK_PATTERN.match(key)
+    if match is None:
+        return None
+    try:
+        clock = datetime.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+    clock_time = clock.replace(tzinfo=datetime.timezone.utc).timestamp()
+
+    solar_zone_hours = lon / 15
+    for shift in _CLOCK_SHIFTS:
+        zone_hours = (clock_time - (unix_time + shift)) / 3600
+        if not (_MIN_ZONE_HOURS <= zone_hours <= _MAX_ZONE_HOURS):
+            continue
+        # Across the date line, UTC+13 is 1 hour from the sun's UTC-11
+        hours = abs((zone_hours - solar_zone_hours + 12) % 24 - 12)
+        if hours < _MAX_ZONE_FROM_SOLAR_HOURS:
+            return shift
+    return None
+
+
+def _clock_shift(key: str, indices: T.Sequence[_LogIndex]) -> int | None:
+    """
+    The seconds to add to the times of the clip in the logs to make them UTC: as
+    its name tells, or else as most of the clips in the logs tell. None if they
+    don't tell, or are split evenly
+    """
+    for index in indices:
+        if key in index.clock_shifts:
+            return index.clock_shifts[key]
+
+    votes = collections.Counter(
+        shift for index in indices for shift in index.clock_shifts.values()
+    )
+    ranked = votes.most_common(2)
+    if not ranked or (len(ranked) == 2 and ranked[0][1] == ranked[1][1]):
+        return None
+    return ranked[0][0]
 
 
 def _clip_key(name: bytes) -> str | None:

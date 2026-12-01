@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 import struct
 from pathlib import Path
 
@@ -48,13 +49,14 @@ def _position(t: int) -> tuple[float, float]:
     )
 
 
-def _row(t: int, clip: str = CLIP, status: str = "A") -> str:
+def _row(t: int, clip: str = CLIP, status: str = "A", behind: int = 0) -> str:
+    # Some cameras log the time "behind" seconds behind UTC
     lat, lon = _position(t)
-    return f"{t},{status},{lat:.6f},{lon:.6f},11500,2388,-81,9,40,{clip},0,0,0"
+    return f"{t - behind},{status},{lat:.6f},{lon:.6f},11500,2388,-81,9,40,{clip},0,0,0"
 
 
-def _rows(times, clip: str = CLIP) -> list[str]:
-    return [_row(t, clip) for t in times]
+def _rows(times, clip: str = CLIP, behind: int = 0) -> list[str]:
+    return [_row(t, clip, behind=behind) for t in times]
 
 
 def _no_fix_row(clip: str = CLIP) -> str:
@@ -292,6 +294,123 @@ def test_rows_continued_in_the_next_log(tmp_path: Path):
     _write(tmp_path, _rows([START - 30]), name="notes.txt")
 
     assert _extract(video_path) == _expected(CLIP_TIMES, START)
+
+
+EIGHT_HOURS = 8 * 3600
+
+
+@pytest.mark.parametrize("behind", [0, EIGHT_HOURS])
+@pytest.mark.parametrize(
+    "lat, lon, zone",
+    [
+        # Zurich, in summer, as the other tests
+        (47.3769, 8.5417, 2),
+        # Santiago de Compostela, in summer, far west of the zone
+        (42.88, -8.54, 2),
+        # Kashgar, China, far west of the zone
+        (39.47, 75.99, 8),
+        (55.16, 61.40, 5),
+        (53.90, 27.56, 3),
+        # New York, in summer
+        (40.71, -74.01, -4),
+        (21.31, -157.86, -10),
+        # Apia, Samoa: across the date line
+        (-13.83, -171.76, 13),
+        # Sydney, in winter
+        (-33.87, 151.21, 10),
+    ],
+)
+def test_log_clock(tmp_path: Path, lat: float, lon: float, zone: int, behind: int):
+    # The file name of the clip has the time of the camera's clock, in local
+    # time. Some cameras log the GPS time in UTC, others 8 hours behind
+    clock = datetime.datetime.fromtimestamp(
+        START + zone * 3600, tz=datetime.timezone.utc
+    )
+    name = clock.strftime("NO%Y%m%d-%H%M%S-000123F.MP4")
+    video_path = _clip(tmp_path, name=name)
+    _write(
+        tmp_path,
+        [
+            f"{t - behind},A,{lat:.6f},{lon:.6f},0,0,0,0,0,{name},0,0,0"
+            for t in CLIP_TIMES
+        ],
+    )
+
+    points = NativeVideoExtractor(video_path).extract().points
+    assert [(p.time, p.epoch_time) for p in points] == [  # type: ignore
+        (float(t - START), float(t)) for t in CLIP_TIMES
+    ]
+
+
+def test_clip_without_a_clock_takes_that_of_the_other_clips(tmp_path: Path):
+    # Recorded before the camera set its clock, which started at 2021-01-01
+    name = "NO20210101-000512-000123F.MP4"
+    video_path = _clip(tmp_path, name=name)
+    _write(
+        tmp_path,
+        [
+            *_rows(range(START - 60, START, 2), PREVIOUS_CLIP, behind=EIGHT_HOURS),
+            *_rows(CLIP_TIMES, name, behind=EIGHT_HOURS),
+            *_rows(range(START + 60, START + 120, 2), NEXT_CLIP, behind=EIGHT_HOURS),
+        ],
+    )
+
+    assert _extract(video_path) == _expected(CLIP_TIMES, START)
+
+
+def test_clip_name_decides_over_the_other_clips(tmp_path: Path):
+    # Logged in UTC after an update of the camera, after clips logged 8 hours
+    # behind, in the next log
+    video_path = _clip(tmp_path)
+    _write(
+        tmp_path,
+        [
+            *_rows(range(START - 3600, START - 3540, 2), PREVIOUS_CLIP, EIGHT_HOURS),
+            *_rows(range(START - 3540, START - 3480, 2), NEXT_CLIP, EIGHT_HOURS),
+        ],
+    )
+    _write(tmp_path, _rows(CLIP_TIMES), name="GPSData000002.txt")
+
+    assert _extract(video_path) == _expected(CLIP_TIMES, START)
+
+
+@pytest.mark.parametrize(
+    "lat, lon, clips",
+    [
+        # San Francisco, with the camera's clock in the time of China (UTC+8):
+        # 16 hours ahead of the log, which is UTC-8 a day later
+        (37.77, -122.42, ["NO20240601-181500-000123F.MP4"]),
+        # Zurich: a clip without a clock, and clips that tell opposite clocks
+        (
+            47.3769,
+            8.5417,
+            [
+                "NO20210101-000512-000123F.MP4",
+                "NO20240601-121400-000122F.MP4",
+                "NO20240601-041600-000124F.MP4",
+            ],
+        ),
+    ],
+)
+def test_clock_not_told(
+    tmp_path: Path, caplog, lat: float, lon: float, clips: list[str]
+):
+    video_path = _clip(tmp_path, name=clips[0])
+    times = {clips[0]: CLIP_TIMES}
+    times.update({clip: [START + 60 * n] for n, clip in enumerate(clips[1:], 1)})
+    _write(
+        tmp_path,
+        [
+            f"{t - EIGHT_HOURS},A,{lat:.6f},{lon:.6f},0,0,0,0,0,{clip},0,0,0"
+            for clip, clip_times in times.items()
+            for t in clip_times
+        ],
+    )
+
+    with caplog.at_level(logging.WARNING, logger=seventymai_log_parser.LOG.name):
+        with pytest.raises(exceptions.MapillaryVideoGPSNotFoundError):
+            NativeVideoExtractor(video_path).extract()
+    assert "8 hours behind UTC" in caplog.text
 
 
 def test_log_read_once_for_all_its_clips(tmp_path: Path):
