@@ -29,6 +29,7 @@ For the full list of options of the version you have installed, run `mapillary_t
 - [authenticate](#authenticate)
 - [check_upload_history](#check_upload_history)
 - [zip](#zip)
+- [install_exiftool](#install_exiftool)
 - [Exit codes](#exit-codes)
 - [Environment variables](#environment-variables)
 
@@ -45,6 +46,7 @@ For the full list of options of the version you have installed, run `mapillary_t
 | `authenticate`             | Adds, updates or deletes user profiles, and saves or deletes organization names.                   |
 | `check_upload_history`     | Tells whether processed files were already uploaded from this computer.                            |
 | `zip`                      | Writes processed image sequences into zip files, to upload later.                                  |
+| `install_exiftool`         | Installs the ExifTool release that mapillary_tools pins, for `process` to run.                     |
 
 Two options go before the command name: `--version`, and `--verbose` for debug logs, as in
 `mapillary_tools --verbose process MY_CAPTURE_DIR`. After the command name, `--verbose` is rejected.
@@ -328,7 +330,14 @@ How a track is lined up with a video:
 ### ExifTool
 
 [ExifTool](https://exiftool.org/) reads GPS from many cameras that `native` does not. It is optional: install it
-and put it on the `PATH`, or set `MAPILLARY_TOOLS_EXIFTOOL_PATH`.
+with [install_exiftool](#install_exiftool), or put it on the `PATH`, or set `MAPILLARY_TOOLS_EXIFTOOL_PATH`.
+mapillary_tools runs, in this order:
+
+1. `MAPILLARY_TOOLS_EXIFTOOL_PATH`, if it is set and not empty
+2. the ExifTool that `install_exiftool` installed
+3. `exiftool` on the `PATH`
+
+mapillary_tools never downloads ExifTool by itself: only `install_exiftool` does.
 
 Gotchas:
 
@@ -538,6 +547,23 @@ mapillary_tools zip MY_IMAGE_DIR MY_ZIPS
 mapillary_tools upload MY_ZIPS --desc_path MY_IMAGE_DIR/mapillary_image_description.json
 ```
 
+## install_exiftool
+
+```sh
+mapillary_tools install_exiftool [--force]
+```
+
+Downloads the ExifTool release that this version of mapillary_tools pins, checks its SHA-256 checksum, installs it
+in the user data folder (or `MAPILLARY_TOOLS_EXIFTOOL_INSTALL_DIR`) and prints the path of the executable. Then
+`process` and the other commands run it (see [ExifTool](#exiftool)).
+
+- Outside Windows, it installs the Perl distribution, which runs with the Perl on the `PATH`. On Windows, it installs
+  the Windows executable.
+- Nothing is downloaded if that version is installed already, unless `--force` is given, which installs it again.
+- Each ExifTool version is installed in its own folder, `exiftool-VERSION`. Installing removes the other versions
+  that `install_exiftool` installed, and nothing else. After upgrading to a mapillary_tools version that pins another
+  ExifTool release, run `install_exiftool` again: until then, the ExifTool on the `PATH` runs.
+
 ## Exit codes
 
 | Code | Meaning                                                                       |
@@ -549,7 +575,7 @@ mapillary_tools upload MY_ZIPS --desc_path MY_IMAGE_DIR/mapillary_image_descript
 | 4    | The description file is not valid JSON                                        |
 | 6    | Some files failed to process                                                  |
 | 7    | Some videos failed to sample                                                  |
-| 8    | FFmpeg not found                                                              |
+| 8    | FFmpeg not found, or ExifTool failed to install                               |
 | 12   | Connection error during upload                                                |
 | 13   | Upload timed out                                                              |
 | 14   | Not authorized: log in again with `authenticate`                              |
@@ -564,7 +590,8 @@ mapillary_tools upload MY_ZIPS --desc_path MY_IMAGE_DIR/mapillary_image_descript
 | ------------------------------------------ | ----------------------------- | ------------------------------------------------------------ |
 | `MAPILLARY_CONFIG_PATH`                    | a file in `~/.config/mapillary/configs/` | The config file with the profiles: a file path, not a folder. |
 | `MAPILLARY_TOOLS_PROMPT_DISABLED`          | `NO`                          | `YES` to never prompt, and fail instead.                     |
-| `MAPILLARY_TOOLS_EXIFTOOL_PATH`            | `exiftool`                    | The ExifTool executable.                                     |
+| `MAPILLARY_TOOLS_EXIFTOOL_PATH`            | not set                       | The ExifTool executable. See [ExifTool](#exiftool).          |
+| `MAPILLARY_TOOLS_EXIFTOOL_INSTALL_DIR`     | in the user data folder       | Where `install_exiftool` installs ExifTool.                  |
 | `MAPILLARY_TOOLS_FFMPEG_PATH`, `MAPILLARY_TOOLS_FFPROBE_PATH` | `ffmpeg`, `ffprobe` | The FFmpeg executables.                                  |
 | `MAPILLARY_TOOLS_MAX_GPX_GAP_SECONDS`      | 3600                          | The longest gap in a GPX or NMEA track that files can be placed in, and how far from the rest of a track ExifTool points can be. |
 | `MAPILLARY_UPLOAD_HISTORY_PATH`            | in the user data folder       | Where the upload history is kept.                            |

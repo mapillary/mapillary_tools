@@ -99,7 +99,14 @@ VIDEO_SAMPLE_DISTANCE = float(os.getenv(_ENV_PREFIX + "VIDEO_SAMPLE_DISTANCE", 3
 VIDEO_DURATION_RATIO = float(os.getenv(_ENV_PREFIX + "VIDEO_DURATION_RATIO", 1))
 FFPROBE_PATH: str = os.getenv(_ENV_PREFIX + "FFPROBE_PATH", "ffprobe")
 FFMPEG_PATH: str = os.getenv(_ENV_PREFIX + "FFMPEG_PATH", "ffmpeg")
-EXIFTOOL_PATH: str = os.getenv(_ENV_PREFIX + "EXIFTOOL_PATH", "exiftool")
+# The ExifTool to run. If not set (or empty), mapillary_tools runs the ExifTool
+# that the install_exiftool command installed, or else the exiftool on the PATH
+# (see exiftool_install.py)
+EXIFTOOL_PATH: str | None = os.getenv(_ENV_PREFIX + "EXIFTOOL_PATH") or None
+# Where the install_exiftool command installs ExifTool
+EXIFTOOL_INSTALL_DIR: str = os.getenv(
+    _ENV_PREFIX + "EXIFTOOL_INSTALL_DIR", os.path.join(USER_DATA_DIR, "exiftool")
+)
 IMAGE_DESCRIPTION_FILENAME = os.getenv(
     _ENV_PREFIX + "IMAGE_DESCRIPTION_FILENAME", "mapillary_image_description.json"
 )
