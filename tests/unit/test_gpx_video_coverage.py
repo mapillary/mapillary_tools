@@ -249,8 +249,8 @@ class TestVideoWithGPSClock:
             self._extract(tmp_path, start, 10)
         message = str(info.value)
         assert "video.mp4" in message and "track.gpx" in message
-        assert "belongs to this video" in message
-        assert "time zone" in message
+        assert "was recorded at the same time as the video" in message
+        assert "may be in the wrong time zone" in message
 
     @pytest.mark.parametrize(
         "gap, reported",
@@ -274,6 +274,8 @@ class TestVideoWithGPSClock:
         assert info.value.image_time == "2026_08_12_08_26_27_979"
         assert info.value.gpx_start_time == "2026_08_12_10_26_27_979"
         assert info.value.gpx_end_time == "2026_08_12_10_26_37_979"
+        # The 12 seconds of the video, which its 10 seconds of GPS fall in
+        assert info.value.video_end_time == "2026_08_12_08_26_39_979"
 
     @pytest.mark.parametrize(
         "start",
@@ -335,6 +337,18 @@ class TestVideoWithGPSClock:
 
         assert str(unpickled) == str(info.value)
         assert vars(unpickled) == vars(info.value)
+        assert unpickled.video_end_time is not None
+
+    def test_the_error_of_an_image_has_no_video_end_time(self):
+        error = exceptions.MapillaryOutsideGPXTrackError(
+            "missed", "2026_08_12_08_26_27_979", "2026_08_12_10_26_27_979", "x"
+        )
+
+        unpickled = pickle.loads(pickle.dumps(error))
+
+        assert "video_end_time" not in vars(error)
+        assert "video_end_time" not in vars(unpickled)
+        assert unpickled.video_end_time is None
 
 
 class TestTimelapse:
@@ -404,7 +418,26 @@ class TestVideoWithoutGPSClock:
             self._extract(
                 tmp_path, NO_GPS_VIDEO, A_UNIX_TIME, 30, start_time=A_UNIX_TIME + 7200
             )
-        assert "by 2.0 hours." in str(info.value)
+        message = str(info.value)
+        assert "by 2.0 hours." in message
+        # The start time placed the track, not a clock of the video
+        assert message.endswith(
+            ". Make sure that this GPX file was recorded at the same time as the "
+            "video. If it was, check --video_start_time (in UTC) and the time zone "
+            "of the GPX timestamps"
+        )
+
+    def test_start_time_two_hours_off_on_gps_without_timestamps(self, tmp_path):
+        """GPS positions without a clock do not place the track: the start time does"""
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", UNTIMED_TRACK)
+        with pytest.raises(exceptions.MapillaryOutsideGPXTrackError) as info:
+            self._extract(
+                tmp_path, video_path, A_UNIX_TIME, 30, start_time=A_UNIX_TIME + 7200
+            )
+        assert str(info.value).endswith(
+            ". If it was, check --video_start_time (in UTC) and the time zone "
+            "of the GPX timestamps"
+        )
 
     def test_start_time_within_the_track_is_silent(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING):
@@ -487,9 +520,11 @@ class TestInterpolationOffset:
         message = str(info.value)
         assert (
             "by 8 seconds, as --interpolation_offset_time 20 looks the video up "
-            "along it (2026-08-12T08:26:47.979846+00:00 to 2026-08-12T08:26:59.979846+00:00)"
+            "along it (2026-08-12T08:26:48+00:00 to 2026-08-12T08:27:00+00:00)"
         ) in message
-        assert "Check --interpolation_offset_time, that the GPX file belongs" in message
+        assert (
+            "Check --interpolation_offset_time. Make sure that this GPX file" in message
+        )
         assert info.value.image_time == "2026_08_12_08_26_47_979"
 
     def test_moved_partly_off_it_warns(self, tmp_path, caplog):
@@ -527,7 +562,122 @@ class TestFallThrough:
         assert [p.time for p in metadata.points] == [float(t) for t in range(11)]
         [warning] = _warnings(caplog)
         assert "misses the video" in warning and "by 2.0 hours" in warning
-        assert warning.endswith("Geotagged it from the native source instead")
+        # To the second
+        assert "(2026-08-12T10:26:28+00:00 to 2026-08-12T10:26:38+00:00)" in warning
+        assert "(2026-08-12T08:26:28+00:00 to 2026-08-12T08:26:40+00:00)" in warning
+        assert warning.endswith(
+            ". Make sure that this GPX file was recorded at the same time as the "
+            "video. If it was, the GPX timestamps may be in the wrong time zone (such "
+            "as local time written as UTC), or the camera clock may be off. This GPX "
+            "file is ignored because it does not match the video. The video's own "
+            "GPS track is used instead"
+        )
+        # The same warning is given to the video, for the process report
+        [ignored] = metadata.warnings
+        assert isinstance(ignored, exceptions.MapillaryGPXIgnoredWarning)
+        assert str(ignored) == warning
+        assert vars(ignored) == {
+            "source": "native",
+            "image_time": "2026_08_12_08_26_27_979",
+            "video_end_time": "2026_08_12_08_26_39_979",
+            "gpx_start_time": "2026_08_12_10_26_27_979",
+            "gpx_end_time": "2026_08_12_10_26_37_979",
+        }
+
+    def test_a_video_that_another_track_geotags_names_it(self, tmp_path):
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", _video_track())
+        missing_gpx = _write_gpx(tmp_path / "other.gpx", A_UNIX_TIME + 2 * 3600, 10)
+        # The track beside the video, by the default pattern of the gpx source
+        _write_gpx(tmp_path / "video.gpx", A_UNIX_TIME, 10)
+        options = [
+            SourceOption(
+                SourceType.GPX,
+                num_processes=0,
+                source_path=SourcePathOption(source_path=missing_gpx),
+            ),
+            SourceOption(SourceType.GPX, num_processes=0),
+        ]
+
+        [metadata] = factory.process([video_path], options)
+
+        assert isinstance(metadata, types.VideoMetadata)
+        [ignored] = metadata.warnings
+        assert isinstance(ignored, exceptions.MapillaryGPXIgnoredWarning)
+        assert str(ignored).startswith(f"The GPX track in {missing_gpx} ")
+        assert str(ignored).endswith(
+            ". This GPX file is ignored because it does not match the video. The GPX "
+            f"track in {tmp_path / 'video.gpx'} is used instead"
+        )
+        assert ignored.source == "gpx"
+
+    def test_a_video_that_its_track_geotags_has_no_such_warning(self, tmp_path):
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", _video_track())
+        gpx_path = _write_gpx(tmp_path / "track.gpx", A_UNIX_TIME, 10)
+        options = [
+            SourceOption(
+                SourceType.GPX,
+                num_processes=0,
+                source_path=SourcePathOption(source_path=gpx_path),
+            ),
+            SourceOption(SourceType.NATIVE, num_processes=0),
+        ]
+
+        [metadata] = factory.process([video_path], options)
+
+        assert isinstance(metadata, types.VideoMetadata)
+        assert metadata.warnings == []
+
+    def _two_tracks_that_miss(self, tmp_path: Path) -> list[Path]:
+        """Two GPX tracks, 2 and 3 hours after the video"""
+        return [
+            _write_gpx(tmp_path / "first.gpx", A_UNIX_TIME + 2 * 3600, 10),
+            _write_gpx(tmp_path / "second.gpx", A_UNIX_TIME + 3 * 3600, 10),
+        ]
+
+    def _gpx_options(self, gpx_paths: T.Sequence[Path]) -> list[SourceOption]:
+        return [
+            SourceOption(
+                SourceType.GPX,
+                num_processes=0,
+                source_path=SourcePathOption(source_path=gpx_path),
+            )
+            for gpx_path in gpx_paths
+        ]
+
+    def test_a_video_that_two_tracks_miss_is_warned_of_each(self, tmp_path, caplog):
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", _video_track())
+        gpx_paths = self._two_tracks_that_miss(tmp_path)
+        options = [
+            *self._gpx_options(gpx_paths),
+            SourceOption(SourceType.NATIVE, num_processes=0),
+        ]
+
+        with caplog.at_level(logging.WARNING):
+            [metadata] = factory.process([video_path], options)
+
+        assert isinstance(metadata, types.VideoMetadata)
+        # One warning for each track, in the order of the sources
+        first, second = metadata.warnings
+        assert [str(first), str(second)] == _warnings(caplog)
+        for ignored, gpx_path, hours in zip(
+            (first, second), gpx_paths, ("2.0 hours", "3.0 hours")
+        ):
+            assert isinstance(ignored, exceptions.MapillaryGPXIgnoredWarning)
+            assert str(ignored).startswith(f"The GPX track in {gpx_path} ")
+            assert f"by {hours}" in str(ignored)
+            assert ignored.source == "native"
+
+    def test_the_last_miss_is_reported_if_no_later_source_geotags_the_video(
+        self, tmp_path
+    ):
+        video_path = _write_camm_mp4(tmp_path / "video.mp4", _video_track())
+        gpx_paths = self._two_tracks_that_miss(tmp_path)
+
+        [metadata] = factory.process([video_path], self._gpx_options(gpx_paths))
+
+        assert isinstance(metadata, types.ErrorMetadata)
+        assert isinstance(metadata.error, exceptions.MapillaryOutsideGPXTrackError)
+        assert str(metadata.error).startswith(f"The GPX track in {gpx_paths[1]} ")
 
     def test_the_miss_is_reported_if_no_later_source_geotags_the_video(self, tmp_path):
         video_path = _write_camm_mp4(tmp_path / "video.mp4", _video_track())
@@ -699,10 +849,12 @@ class TestGapsInTheTrack:
         message = str(info.value)
         # The gap, and the last point before it and the first after it
         assert (
-            "has a gap of 5.0 hours, from 2026-08-12T05:26:27.979846+00:00 at (37.0, 14.0) "
-            "to 2026-08-12T10:26:39.979846+00:00 at (37.0, 14.0), which the video"
+            "has a gap of 5.0 hours, from 2026-08-12T05:26:28+00:00 at (37.0, 14.0) "
+            "to 2026-08-12T10:26:40+00:00 at (37.0, 14.0), which the video"
         ) in message
-        assert "falls in. Check that the GPX file belongs to this video" in message
+        assert (
+            "falls in. Make sure that this GPX file was recorded at the same time"
+        ) in message
         assert info.value.image_time == "2026_08_12_08_26_27_979"
 
     def test_a_gap_of_less_than_an_hour_is_interpolated(self, tmp_path, caplog):
@@ -881,8 +1033,8 @@ class TestGapsInTheTrackUploadedWithTheVideo:
             self._extract(tmp_path, [(A_UNIX_TIME - 10, 13), (A_UNIX_TIME + 7, 30)])
         message = str(info.value)
         assert (
-            "has a gap of 4 seconds, from 2026-08-12T08:26:30.979846+00:00 at (37.0, 14.0) "
-            "to 2026-08-12T08:26:34.979846+00:00 at (37.0, 14.0), inside the video"
+            "has a gap of 4 seconds, from 2026-08-12T08:26:31+00:00 at (37.0, 14.0) "
+            "to 2026-08-12T08:26:35+00:00 at (37.0, 14.0), inside the video"
         ) in message
         assert message.endswith(
             "Sample the video with video_process and --video_geotag_source gpx, which leaves out the frames in the gap"
@@ -1005,9 +1157,7 @@ class TestGapsInTheTrackUploadedWithTheVideo:
                 sync_mode=SyncMode.REBASE,
             )
         message = str(info.value)
-        assert (
-            "has a gap of 2.0 hours, from 2026-08-12T08:26:27.979846+00:00" in message
-        )
+        assert "has a gap of 2.0 hours, from 2026-08-12T08:26:28+00:00" in message
         assert message.endswith("falls in. Trim the GPX to the video")
 
     def test_a_video_assumed_to_start_at_a_lone_fix_falls_in_the_gap_after_it(

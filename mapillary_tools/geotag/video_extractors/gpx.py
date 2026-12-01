@@ -618,17 +618,26 @@ class GPXVideoExtractor(BaseVideoExtractor):
         if clock is None:
             # Placed at the start of the video, only the offset moved it off
             advice = "Check --interpolation_offset_time"
-        elif offset_time:
-            advice = (
-                f"Check --interpolation_offset_time, that the {self.file_format} file belongs to "
-                f"this video, then the camera clock and the time zone of the {self.file_format} "
-                "timestamps"
-            )
         else:
             advice = (
-                f"Check that the {self.file_format} file belongs to this video, then the camera "
-                f"clock and the time zone of the {self.file_format} timestamps"
+                f"Make sure that this {self.file_format} file was recorded at the same "
+                "time as the video"
             )
+            # The video's GPS clock placed the track, or, when its GPS has no
+            # timestamps (or it has no GPS), --video_start_time did
+            if self._read_video_clock(video_gps_points) is not None:
+                advice += (
+                    f". If it was, the {self.file_format} timestamps may be in the wrong time "
+                    "zone (such as local time written as UTC), or the camera clock may be off"
+                )
+            else:
+                # Placed by --video_start_time, as the video has no GPS clock
+                advice += (
+                    f". If it was, check --video_start_time (in UTC) and the time zone of "
+                    f"the {self.file_format} timestamps"
+                )
+            if offset_time:
+                advice = f"Check --interpolation_offset_time. {advice}"
 
         if gap <= 0 and self.clip_to_video:
             # process uploads the track with the video, and its frames would be
@@ -673,6 +682,7 @@ class GPXVideoExtractor(BaseVideoExtractor):
                     image_time=build_capture_time(lookup_start),
                     gpx_start_time=build_capture_time(gpx_unix_times[0]),
                     gpx_end_time=build_capture_time(gpx_unix_times[1]),
+                    video_end_time=build_capture_time(lookup_start + video_end * rate),
                 )
 
         if gap <= 0:
@@ -732,6 +742,7 @@ class GPXVideoExtractor(BaseVideoExtractor):
                 image_time=build_capture_time(lookup_start),
                 gpx_start_time=build_capture_time(gpx_unix_times[0]),
                 gpx_end_time=build_capture_time(gpx_unix_times[1]),
+                video_end_time=build_capture_time(lookup_start + video_end * rate),
             )
 
         LOG.warning(message)
@@ -1440,6 +1451,14 @@ def _format_duration(seconds: float) -> str:
 
 
 def _isoformat(unix_time: float) -> str:
+    """
+    The Unix time to the second, which is all that messages need
+
+    >>> _isoformat(1782837469.0990)
+    '2026-06-30T16:37:49+00:00'
+    >>> _isoformat(1782837469.5)
+    '2026-06-30T16:37:50+00:00'
+    """
     return datetime.datetime.fromtimestamp(
-        unix_time, tz=datetime.timezone.utc
+        round(unix_time), tz=datetime.timezone.utc
     ).isoformat()
