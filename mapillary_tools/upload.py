@@ -129,6 +129,8 @@ def upload(
 
     results = _gen_upload_everything(mly_uploader, candidates)
 
+    send_upload_error = _setup_upload_error_ipc(candidates)
+
     upload_successes = 0
     upload_errors: list[Exception] = []
 
@@ -137,12 +139,14 @@ def upload(
         for key, result in results:
             if result.error is not None:
                 upload_error = _continue_or_fail(result.error)
+                upload_name: str | None = None
                 if isinstance(upload_error, OSError) and upload_error.filename is None:
                     # Unlike an error opening a file, an error reading it does
                     # not name the file
-                    log_exception(upload_error, upload_name=_upload_name(key))
-                else:
-                    log_exception(upload_error)
+                    upload_name = _upload_name(key)
+                log_exception(upload_error, upload_name=upload_name)
+                if not isinstance(upload_error, UploadedAlready):
+                    send_upload_error(key, upload_error, upload_name)
                 upload_errors.append(upload_error)
             else:
                 upload_successes += 1
@@ -292,21 +296,26 @@ def log_exception(ex: Exception, upload_name: str | None = None) -> None:
     else:
         exc_info = None
 
-    exc_name = ex.__class__.__name__
+    message = f"{ex.__class__.__name__}: {_readable_error(ex, upload_name)}"
 
     if isinstance(ex, UploadedAlready):
-        LOG.info(f"{exc_name}: {ex}")
-    elif isinstance(ex, requests.HTTPError):
-        LOG.error(f"{exc_name}: {http.readable_http_error(ex)}", exc_info=exc_info)
-    elif isinstance(ex, api_v4.HTTPContentError):
-        LOG.error(
-            f"{exc_name}: {ex}: {http.readable_http_response(ex.response)}",
-            exc_info=exc_info,
-        )
-    elif upload_name is not None:
-        LOG.error(f"{exc_name}: {upload_name}: {ex}", exc_info=exc_info)
+        LOG.info(message)
     else:
-        LOG.error(f"{exc_name}: {ex}", exc_info=exc_info)
+        LOG.error(message, exc_info=exc_info)
+
+
+def _readable_error(ex: Exception, upload_name: str | None = None) -> str:
+    """The message of the error as logged, without the name of the error"""
+    if isinstance(ex, UploadedAlready):
+        return str(ex)
+    elif isinstance(ex, requests.HTTPError):
+        return http.readable_http_error(ex)
+    elif isinstance(ex, api_v4.HTTPContentError):
+        return f"{ex}: {http.readable_http_response(ex.response)}"
+    elif upload_name is not None:
+        return f"{upload_name}: {ex}"
+    else:
+        return str(ex)
 
 
 def _is_history_disabled(dry_run: bool) -> bool:
@@ -538,6 +547,62 @@ def _setup_ipc(emitter: uploader.EventEmitter):
         type: uploader.EventName = "upload_failed"
         LOG.debug(f"{type.upper()}: {json.dumps(payload)}")
         ipc.send(type, payload)
+
+
+def _setup_upload_error_ipc(
+    candidates: _UploadCandidates,
+) -> T.Callable[[str | types.VideoMetadata | Path, Exception, str | None], None]:
+    """
+    Return the function that sends the "upload_error" event of a failed
+    upload, with its error as logged, so that the parent process (such as
+    Desktop Uploader) can tell the user which uploads failed and why.
+
+    It is sent once for each image sequence, video or zip file that fails while
+    the other uploads carry on, whether it failed before its "upload_start"
+    (such as a video that can't be opened) or after it. "upload_failed" is sent
+    only for a failure after "upload_start", and carries no error. It is not
+    sent for the uploads skipped as already uploaded, nor for an error that
+    stops the upload, which then exits with a non-zero code.
+    """
+    # The image count of each sequence as uploaded, counted when a sequence
+    # fails, as grouping many images takes long
+    sequence_image_counts: dict[str, int] | None = None
+
+    def send_upload_error(
+        key: str | types.VideoMetadata | Path,
+        error: Exception,
+        upload_name: str | None,
+    ) -> None:
+        nonlocal sequence_image_counts
+
+        payload: dict[str, T.Any]
+        if isinstance(key, types.VideoMetadata):
+            payload = {
+                "file_type": key.filetype.value,
+                "import_path": str(key.filename),
+            }
+        elif isinstance(key, Path):
+            payload = {"file_type": FileType.ZIP.value, "import_path": str(key)}
+        else:
+            if sequence_image_counts is None:
+                sequence_image_counts = {
+                    sequence_uuid: len(sequence)
+                    for sequence_uuid, sequence in types.group_and_sort_images(
+                        candidates.image_metadatas
+                    ).items()
+                }
+            payload = {
+                "file_type": FileType.IMAGE.value,
+                "sequence_uuid": key,
+                "sequence_image_count": sequence_image_counts.get(key, 0),
+            }
+        payload["error_type"] = error.__class__.__name__
+        payload["error_message"] = _readable_error(error, upload_name)
+
+        LOG.debug(f"UPLOAD_ERROR: {json.dumps(payload)}")
+        ipc.send("upload_error", payload)
+
+    return send_upload_error
 
 
 class _APIStats(uploader.Progress, total=False):
