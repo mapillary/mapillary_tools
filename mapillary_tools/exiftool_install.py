@@ -49,31 +49,30 @@ class Archive:
     sha256: str
 
 
-# A production release (https://exiftool.org/history.html), and the SHA-256
-# checksums that its author published for it (checksums-13.55.txt, beside the
-# files on https://sourceforge.net/projects/exiftool/files/)
-EXIFTOOL_VERSION = "13.55"
+# The latest release when pinned (https://exiftool.org/history.html), and the
+# SHA-256 checksums that its author published for it (checksums-13.64.txt,
+# beside the files on https://sourceforge.net/projects/exiftool/files/)
+EXIFTOOL_VERSION = "13.64"
+# SourceForge removes older releases (13.56 and older are gone, except the
+# production release 13.55), and CPAN only gets production releases: these
+# URLs stop working some day, and a newer release must be pinned then
 ARCHIVES: dict[str, Archive] = {
     archive.filename: archive
     for archive in [
-        # CPAN keeps every production release
         Archive(
-            "Image-ExifTool-13.55.tar.gz",
-            "https://cpan.metacpan.org/authors/id/E/EX/EXIFTOOL/Image-ExifTool-13.55.tar.gz",
-            "5f4c81d34ad406538c2871ad72dbfceb5d9b412b2f16cbbeb4d712d270846667",
-        ),
-        # The Windows executables are only on SourceForge, which removes older
-        # releases (13.50 is gone already): these URLs stop working some day,
-        # and a newer release must be pinned then
-        Archive(
-            "exiftool-13.55_64.zip",
-            "https://sourceforge.net/projects/exiftool/files/exiftool-13.55_64.zip/download",
-            "9fadaf5221dcb07a5d018e21c8529e257917d2fad1fdfc8e64855c4fb73293df",
+            "Image-ExifTool-13.64.tar.gz",
+            "https://sourceforge.net/projects/exiftool/files/Image-ExifTool-13.64.tar.gz/download",
+            "dcb9f6be1f6705ee826a92d1522e3fec1d0b3749cdc061b03c46873d5fe204fc",
         ),
         Archive(
-            "exiftool-13.55_32.zip",
-            "https://sourceforge.net/projects/exiftool/files/exiftool-13.55_32.zip/download",
-            "56daba51f108600dd330d992703ebe94acd77f808ef1c8adf30aee30720c70d5",
+            "exiftool-13.64_64.zip",
+            "https://sourceforge.net/projects/exiftool/files/exiftool-13.64_64.zip/download",
+            "72c29c44d1e860eebcaefa71692d979af9858fe9a6d7d791a5e7f1dac77804af",
+        ),
+        Archive(
+            "exiftool-13.64_32.zip",
+            "https://sourceforge.net/projects/exiftool/files/exiftool-13.64_32.zip/download",
+            "965455b189bb6ce629a7ee1aa164511ceb49f5bf147aa21e316d802acf499a35",
         ),
     ]
 }
@@ -83,7 +82,7 @@ REQUEST_TIMEOUT = (10, 60)
 # In seconds, how long the ExifTool installed may take to print its version
 VERIFY_TIMEOUT = 120
 
-# The folder of each ExifTool version installed, e.g. exiftool-13.55
+# The folder of each ExifTool version installed, e.g. exiftool-13.64
 _INSTALL_FOLDER_PATTERN = re.compile(r"^exiftool-\d+\.\d+$")
 # Folders of installations being removed
 _TRASH_FOLDER_PATTERN = re.compile(r"^\.trash-[0-9a-f]{32}$")
@@ -240,19 +239,19 @@ def installed_relative_path(name: str) -> tuple[str, ...] | None:
     install folder, or None if ExifTool does not run with it. The files are in
     a top folder, which is left out
 
-    >>> installed_relative_path("Image-ExifTool-13.55/lib/Image/ExifTool.pm")
+    >>> installed_relative_path("Image-ExifTool-13.64/lib/Image/ExifTool.pm")
     ('lib', 'Image', 'ExifTool.pm')
-    >>> installed_relative_path("Image-ExifTool-13.55/exiftool")
+    >>> installed_relative_path("Image-ExifTool-13.64/exiftool")
     ('exiftool',)
-    >>> installed_relative_path("exiftool-13.55_64/exiftool(-k).exe")
+    >>> installed_relative_path("exiftool-13.64_64/exiftool(-k).exe")
     ('exiftool.exe',)
-    >>> installed_relative_path("exiftool-13.55_64/exiftool_files/perl.exe")
+    >>> installed_relative_path("exiftool-13.64_64/exiftool_files/perl.exe")
     ('exiftool_files', 'perl.exe')
-    >>> installed_relative_path("Image-ExifTool-13.55/html/index.html") is None
+    >>> installed_relative_path("Image-ExifTool-13.64/html/index.html") is None
     True
-    >>> installed_relative_path("exiftool-13.55_64/exiftool_files/../../evil.exe")
+    >>> installed_relative_path("exiftool-13.64_64/exiftool_files/../../evil.exe")
     Traceback (most recent call last):
-    mapillary_tools.exceptions.MapillaryExiftoolInstallError: Unexpected file in the ExifTool release: 'exiftool-13.55_64/exiftool_files/../../evil.exe'
+    mapillary_tools.exceptions.MapillaryExiftoolInstallError: Unexpected file in the ExifTool release: 'exiftool-13.64_64/exiftool_files/../../evil.exe'
     """
     parts = PurePosixPath(name).parts
     relative = parts[1:]

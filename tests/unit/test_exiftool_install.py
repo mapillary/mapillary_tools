@@ -173,7 +173,7 @@ def _url(filename: str) -> str:
 
 
 def test_pinned_release():
-    # A production release, with the files of each platform and their checksums
+    # A release, with the files of each platform and their checksums
     assert re.match(r"^\d+\.\d+$", VERSION)
     assert sorted(exiftool_install.ARCHIVES) == sorted(
         [
