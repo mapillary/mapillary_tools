@@ -10,6 +10,7 @@ import logging
 import shutil
 import threading
 import typing as T
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,7 @@ import requests
 from mapillary_tools import (
     api_v4,
     constants,
+    exceptions,
     geo,
     types,
     upload,
@@ -570,6 +572,195 @@ def test_file_errors_fail_only_their_file(ex: OSError):
 def test_connection_errors_stop_the_upload(ex: OSError):
     with pytest.raises(type(ex)):
         upload._continue_or_fail(ex)
+
+
+def _video_metadata(path: Path) -> types.VideoMetadata:
+    return types.VideoMetadata(
+        path,
+        types.FileType.VIDEO,
+        points=[
+            geo.Point(time=0.0, lat=1, lon=1, alt=None, angle=None),
+            geo.Point(time=1.0, lat=1.0001, lon=1, alt=None, angle=None),
+        ],
+    )
+
+
+def _sent_events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
+    """The events sent over IPC"""
+    sent: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        upload.ipc, "send", lambda type, payload: sent.append((type, dict(payload)))
+    )
+    return sent
+
+
+def test_failed_uploads_are_sent_with_their_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog
+):
+    caplog.set_level(logging.INFO)
+    upload_path = tmp_path.joinpath("uploads")
+    upload_path.mkdir()
+    monkeypatch.setenv("MAPILLARY_UPLOAD_ENDPOINT", str(upload_path))
+    monkeypatch.setattr(
+        constants, "MAPILLARY_UPLOAD_HISTORY_PATH", str(tmp_path.joinpath("history"))
+    )
+    monkeypatch.setattr(constants, "MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN", True)
+    import_dir = tmp_path.joinpath("import")
+    import_dir.mkdir()
+
+    # An image sequence with an image that fails during the transfer, and one
+    # uploaded
+    descs = []
+    # Images that differ, as the upload history finds a file by its content
+    for idx, (source, name, sequence_uuid) in enumerate(
+        [
+            ("fixed_exif.jpg", "bad_1.jpg", "bad"),
+            ("fixed_exif_2.jpg", "bad_2.jpg", "bad"),
+            ("test_exif.jpg", "good.jpg", "good"),
+        ]
+    ):
+        shutil.copy(Path(IMPORT_PATH, source), import_dir / name)
+        descs.append(
+            {
+                "MAPLatitude": 58.5927694 + idx * 0.0001,
+                "MAPLongitude": 16.1840944,
+                "MAPCaptureTime": f"2021_02_13_13_24_4{idx}_140",
+                "filename": str(import_dir / name),
+                "filetype": "image",
+                "MAPSequenceUUID": sequence_uuid,
+                "filesize": (import_dir / name).stat().st_size,
+            }
+        )
+    dump_image_bytes = uploader.CachedImageUploader.dump_image_bytes
+
+    def _dump_image_bytes(metadata: types.ImageMetadata) -> bytes:
+        if metadata.filename.name == "bad_2.jpg":
+            raise uploader.ExifError("Failed to load EXIF: bad", metadata.filename)
+        return dump_image_bytes(metadata)
+
+    monkeypatch.setattr(
+        uploader.CachedImageUploader,
+        "dump_image_bytes",
+        staticmethod(_dump_image_bytes),
+    )
+
+    # A video that fails to read before the transfer, and one uploaded
+    for name in ["a_unreadable.mp4", "b_good.mp4"]:
+        _write_empty_mp4(import_dir / name, 60000)
+    transform_mp4 = uploader.simple_mp4_builder.transform_mp4
+
+    def _transform_mp4(src_fp, sample_generator):
+        if Path(src_fp.name).name == "a_unreadable.mp4":
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return transform_mp4(src_fp, sample_generator)
+
+    monkeypatch.setattr(uploader.simple_mp4_builder, "transform_mp4", _transform_mp4)
+
+    # A zip file that mapillary_tools did not make
+    with zipfile.ZipFile(import_dir / "c_no_comment.zip", "w") as ziph:
+        ziph.writestr("0.jpg", b"")
+
+    metadatas = [
+        *(
+            description.DescriptionJSONSerializer.from_desc(T.cast(T.Any, desc))
+            for desc in descs
+        ),
+        _video_metadata(import_dir / "a_unreadable.mp4"),
+        _video_metadata(import_dir / "b_good.mp4"),
+    ]
+
+    expected_errors = [
+        {
+            "file_type": "image",
+            "sequence_uuid": "bad",
+            "sequence_image_count": 2,
+            "error_type": "ExifError",
+            "error_message": "Failed to load EXIF: bad",
+        },
+        {
+            "file_type": "video",
+            "import_path": str(import_dir / "a_unreadable.mp4"),
+            "error_type": "OSError",
+            # The error does not name the file, so the message does
+            "error_message": "a_unreadable.mp4: [Errno 22] Invalid argument",
+        },
+        {
+            "file_type": "zip",
+            "import_path": str(import_dir / "c_no_comment.zip"),
+            "error_type": "InvalidMapillaryZipFileError",
+            "error_message": "No comment found in the zipfile",
+        },
+    ]
+
+    # The uploads that succeed are skipped as already uploaded the second time
+    for run in range(2):
+        sent = _sent_events(monkeypatch)
+        caplog.clear()
+        upload.upload(
+            import_dir,
+            {"user_upload_token": "YOUR_USER_ACCESS_TOKEN"},
+            num_upload_workers=1,
+            _metadatas_from_process=metadatas,
+            dry_run=True,
+        )
+
+        errors = [payload for type, payload in sent if type == "upload_error"]
+        assert errors == expected_errors, f"run {run}"
+        # As logged
+        for error in errors:
+            assert f"{error['error_type']}: {error['error_message']}" in caplog.text
+
+        # Sent after the other events of the failed upload, whether it failed
+        # during the transfer or before it started, when no event was sent
+        types_by_upload: dict[str, list[str]] = {}
+        for type, payload in sent:
+            if type != "upload_progress":
+                key = payload.get("sequence_uuid") or Path(payload["import_path"]).name
+                types_by_upload.setdefault(key, []).append(type)
+        assert types_by_upload["bad"] == [
+            "upload_start",
+            "upload_failed",
+            "upload_error",
+        ]
+        assert types_by_upload["a_unreadable.mp4"] == ["upload_error"]
+        assert types_by_upload["c_no_comment.zip"] == ["upload_error"]
+        if run == 0:
+            assert types_by_upload["good"] == ["upload_start", "upload_end"]
+            assert types_by_upload["b_good.mp4"] == [
+                "upload_start",
+                "upload_fetch_offset",
+                "upload_end",
+            ]
+        else:
+            assert "good" not in types_by_upload
+            assert "b_good.mp4" not in types_by_upload
+            assert "Skipped 2 already uploaded sequences" in caplog.text
+
+
+def test_upload_error_not_sent_for_an_error_that_stops_the_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    upload_path = tmp_path.joinpath("uploads")
+    upload_path.mkdir()
+    monkeypatch.setenv("MAPILLARY_UPLOAD_ENDPOINT", str(upload_path))
+    _write_empty_mp4(tmp_path / "a.mp4", 60000)
+
+    def _transform_mp4(src_fp, sample_generator):
+        raise requests.ConnectionError("Connection refused")
+
+    monkeypatch.setattr(uploader.simple_mp4_builder, "transform_mp4", _transform_mp4)
+    sent = _sent_events(monkeypatch)
+
+    with pytest.raises(exceptions.MapillaryUploadConnectionError):
+        upload.upload(
+            tmp_path,
+            {"user_upload_token": "YOUR_USER_ACCESS_TOKEN"},
+            num_upload_workers=1,
+            _metadatas_from_process=[_video_metadata(tmp_path / "a.mp4")],
+            reupload=True,
+            dry_run=True,
+        )
+    assert not [type for type, _ in sent if type == "upload_error"]
 
 
 def test_upload_zip_with_emitter(
