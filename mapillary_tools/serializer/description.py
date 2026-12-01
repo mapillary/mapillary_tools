@@ -87,6 +87,7 @@ class ImageDescription(_SharedDescription, total=False):
 
 class VideoDescription(_SharedDescription, total=False):
     MAPGPSTrack: Required[list[T.Sequence[float | int | None]]]
+    MAPGPSTrackGaps: list[T.Sequence[float | int]]
     MAPDeviceMake: str
     MAPDeviceModel: str
     MAPCameraUUID: str
@@ -199,6 +200,17 @@ VideoDescriptionSchema = {
                         "description": "Unix time (UTC) of the track point, in seconds. If present, used as the authoritative timestamp",
                     },
                 ],
+            },
+        },
+        "MAPGPSTrackGaps": {
+            "type": "array",
+            "description": "Gaps of the track inside the video, where the GPS was lost: the track says nothing of where the video was in them",
+            "items": {
+                "type": "array",
+                "description": "Time offsets of the track points on either side of the gap, in milliseconds, relative to the beginning of the video",
+                "prefixItems": [{"type": "number"}, {"type": "number"}],
+                "minItems": 2,
+                "maxItems": 2,
             },
         },
         "MAPDeviceMake": {
@@ -405,6 +417,11 @@ class DescriptionJSONSerializer(BaseSerializer):
             "filesize": metadata.filesize,
             "MAPGPSTrack": [PointEncoder.encode(p) for p in metadata.points],
         }
+        if metadata.track_gaps:
+            desc["MAPGPSTrackGaps"] = [
+                [int(start * 1000), int(end * 1000)]
+                for start, end in metadata.track_gaps
+            ]
         if metadata.make:
             desc["MAPDeviceMake"] = metadata.make
         if metadata.model:
@@ -505,6 +522,10 @@ class DescriptionJSONSerializer(BaseSerializer):
             make=desc.get("MAPDeviceMake"),
             model=desc.get("MAPDeviceModel"),
             camera_uuid=desc.get("MAPCameraUUID"),
+            track_gaps=[
+                (start / 1000, end / 1000)
+                for start, end in desc.get("MAPGPSTrackGaps", [])
+            ],
         )
 
 

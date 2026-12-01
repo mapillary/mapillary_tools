@@ -45,6 +45,24 @@
                         ]
                     }
                 },
+                "MAPGPSTrackGaps": {
+                    "type": "array",
+                    "description": "Gaps of the track inside the video, where the GPS was lost: the track says nothing of where the video was in them",
+                    "items": {
+                        "type": "array",
+                        "description": "Time offsets of the track points on either side of the gap, in milliseconds, relative to the beginning of the video",
+                        "prefixItems": [
+                            {
+                                "type": "number"
+                            },
+                            {
+                                "type": "number"
+                            }
+                        ],
+                        "minItems": 2,
+                        "maxItems": 2
+                    }
+                },
                 "MAPDeviceMake": {
                     "type": "string",
                     "description": "Device make, e.g. GoPro, BlackVue, Insta360"

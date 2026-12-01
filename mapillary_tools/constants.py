@@ -87,6 +87,14 @@ PROMPT_DISABLED: bool = _yes_or_no(os.getenv(_ENV_PREFIX + "PROMPT_DISABLED", "N
 # logger switched off between trips: the time inside it is outside the track,
 # like the time before its start or after its end
 MAX_GPX_GAP_SECONDS = float(os.getenv(_ENV_PREFIX + "MAX_GPX_GAP_SECONDS", 3600))
+# In seconds. Where a GPX file starts a new track segment more than this after
+# the previous one ends, inside a video that process geotags from it, the GPS
+# was lost, and the gap is kept in the description of the video
+# (MAPGPSTrackGaps). Segments that follow each other a few fixes apart, as one
+# logged once a second does, leave no gap
+MAX_GPX_SEGMENT_GAP_SECONDS = float(
+    os.getenv(_ENV_PREFIX + "MAX_GPX_SEGMENT_GAP_SECONDS", 5)
+)
 
 
 ############################
