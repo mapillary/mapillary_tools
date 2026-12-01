@@ -375,8 +375,15 @@ Gotchas:
   matches does it read the file's fingerprint: 64 KiB from its start, middle and end. Files uploaded with earlier
   versions were recorded by checksum instead, so they are not found, and are uploaded once more.
 - A file of the same size as an uploaded file that differs from it only outside these three blocks is taken as
-  uploaded. Captures from cameras don't differ that way; `--reupload` uploads such a file anyway.
-- An interrupted upload resumes where it stopped the next time you upload the same files.
+  uploaded. Captures from cameras don't differ that way; `--reupload` uploads such a file anyway, and
+  `--reupload --noresume` such a video (see below).
+- An interrupted upload resumes where it stopped the next time you upload the same files. A video is not read
+  whole to find its interrupted upload, which is keyed by the fingerprint of the video, where its frames are in it,
+  and the track uploaded with it: `upload` reads it once, while uploading it. A video changed in place outside the
+  three blocks, with its frames where they were, is taken as the one uploaded before: its interrupted upload
+  resumes with the bytes uploaded before the change, and `--reupload` finishes its earlier upload again. Specify
+  `--noresume` to upload it from the start. Interrupted video uploads of earlier versions start over, and so do
+  those of a video edited in other ways since, even only in metadata that is not uploaded.
 - `--organization_key` takes a numeric ID. Organization names are 2 to 32 letters, digits, `-` and `_`, starting
   with a letter, and are case-sensitive. Saving a name again with another ID replaces it.
 - An image that fails to upload fails its whole sequence. The other sequences, videos and zip files carry on, and

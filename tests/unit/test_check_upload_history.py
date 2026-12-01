@@ -609,8 +609,8 @@ def test_upload_skips_an_uploaded_video_without_reading_it_for_the_session_key(
 
     _upload()
     assert session_keys == [str(video_path)]
-    # The video is read in full once, for the session key: not for a checksum
-    assert [read for read in reads if read.startswith("md5:")] == ["md5:"]
+    # The video is read in full for neither a checksum nor the session key
+    assert [read for read in reads if read.startswith("md5:")] == []
     assert _uploaded_files(upload_path)
 
     for name in _uploaded_files(upload_path):

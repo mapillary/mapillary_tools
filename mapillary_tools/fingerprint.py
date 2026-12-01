@@ -4,7 +4,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Fingerprints identify files in the upload history without reading them whole.
+Fingerprints identify files in the upload history without reading them whole,
+and key interrupted video uploads (see uploader._stream_key()).
 
 A fingerprint is a BLAKE2b hash of the file size and of three blocks of the
 file: at the start, in the middle and at the end. A file no larger than the
@@ -20,7 +21,7 @@ the same fingerprint: one is taken as the other in the upload history.
 from __future__ import annotations
 
 import hashlib
-import os
+import io
 import typing as T
 from pathlib import Path
 
@@ -35,16 +36,25 @@ FINGERPRINT_LENGTH = 32
 
 def fingerprint_file(path: Path) -> str:
     """Return the fingerprint of the file, as 32 hexadecimal digits"""
-    hasher = hashlib.blake2b(digest_size=16, person=_PERSONALIZATION)
     with path.open("rb") as fp:
-        size = os.fstat(fp.fileno()).st_size
-        hasher.update(size.to_bytes(8, "little"))
-        if size <= 3 * BLOCK_SIZE:
-            hasher.update(fp.read())
-        else:
-            for offset in (0, (size - BLOCK_SIZE) // 2, size - BLOCK_SIZE):
-                fp.seek(offset)
-                hasher.update(fp.read(BLOCK_SIZE))
+        return fingerprint_fp(fp)
+
+
+def fingerprint_fp(fp: T.BinaryIO) -> str:
+    """
+    Return the fingerprint of the content of a seekable binary stream, such
+    as an open file, as 32 hexadecimal digits
+    """
+    hasher = hashlib.blake2b(digest_size=16, person=_PERSONALIZATION)
+    size = fp.seek(0, io.SEEK_END)
+    hasher.update(size.to_bytes(8, "little"))
+    if size <= 3 * BLOCK_SIZE:
+        fp.seek(0)
+        hasher.update(fp.read())
+    else:
+        for offset in (0, (size - BLOCK_SIZE) // 2, size - BLOCK_SIZE):
+            fp.seek(offset)
+            hasher.update(fp.read(BLOCK_SIZE))
     return hasher.hexdigest()
 
 
