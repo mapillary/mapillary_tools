@@ -86,6 +86,8 @@ def process_geotag_properties(
     interpolation_offset_time: float = 0.0,
     num_processes: int | None = None,
     skip_subfolders=False,
+    # True from the process command, unless --no_file_time_as_capture_time;
+    # video_process leaves it False
     use_file_time_as_capture_time: bool = False,
 ) -> list[types.MetadataOrError]:
     import_paths = _normalize_import_paths(import_path)

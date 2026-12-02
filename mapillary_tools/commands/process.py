@@ -34,8 +34,8 @@ class Command:
     ):
         """
         The options of process. For **video_frames** (video_process), without
-        --use_file_time_as_capture_time: the frames get their times from the
-        video
+        --no_file_time_as_capture_time, and without file times: the frames get
+        their times from the video
         """
         geotag_gpx_based_sources: list[str] = [
             SourceType.GPX.value,
@@ -183,11 +183,14 @@ class Command:
             required=False,
         )
         if not video_frames:
+            # On by default. Without the option (video_process), the default of
+            # process_geotag_properties applies: no file times
             group_geotagging.add_argument(
-                "--use_file_time_as_capture_time",
-                help="For an image that has a GPS position but no capture time in its metadata, use the earlier of its file modification and creation times (only the modification time on Linux) as its capture time, with a warning. A downloaded, exported or copied file has the time of the copy, which is not when the image was taken: use this only if the file times are when the images were taken. Images placed on a GPX or NMEA track still need a capture time.",
-                action="store_true",
-                default=False,
+                "--no_file_time_as_capture_time",
+                dest="use_file_time_as_capture_time",
+                help="Fail an image that has a GPS position but no capture time in its metadata. By default, such an image gets the earlier of its file modification and creation times (only the modification time on Linux) as its capture time, with a warning. A downloaded, exported or copied file has the time of the copy, which is not when the image was taken. Images placed on a GPX or NMEA track always need a capture time.",
+                action="store_false",
+                default=True,
                 required=False,
             )
         group_geotagging.add_argument(

@@ -126,10 +126,11 @@ class ImageEXIFExtractor(BaseImageExtractor):
     (0, 0), for a geotag source that positions it by its capture time (on a
     GPX track, say) instead.
 
-    With **use_file_time** (--use_file_time_as_capture_time), an image with a
-    position but no capture time is extracted with the earlier of its file
-    modification and creation times, and a MapillaryFileTimeWarning that says
-    so: process() keeps it only if no other geotag source geotags the image.
+    With **use_file_time** (process, unless --no_file_time_as_capture_time),
+    an image with a position but no capture time is extracted with the earlier
+    of its file modification and creation times, and a MapillaryFileTimeWarning
+    that says so: process() keeps it only if no other geotag source geotags the
+    image.
     Never with **skip_lonlat_error**, where the capture time positions the
     image, and a file time would position it wrongly, without a word.
     """
@@ -184,9 +185,7 @@ class ImageEXIFExtractor(BaseImageExtractor):
                     raise exceptions.MapillaryGeoTaggingError(
                         "Unable to extract timestamp from the image: it has a GPS "
                         "position but no capture time. Write the capture time into "
-                        "the image (with ExifTool, for example), or use "
-                        "--use_file_time_as_capture_time if the time of the file is "
-                        "when the image was taken"
+                        "the image (with ExifTool, for example)"
                     )
                 file_time = self._file_time()
                 if file_time is None:

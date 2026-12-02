@@ -502,15 +502,15 @@ def _gps_element(**tags: str) -> ET.Element:
 NO_CAPTURE_TIME = (
     "Unable to extract timestamp from the image: it has a GPS position but no "
     "capture time. Write the capture time into the image (with ExifTool, for "
-    "example), or use --use_file_time_as_capture_time if the time of the file is "
-    "when the image was taken"
+    "example)"
 )
 
 
-class TestNoCaptureTimeByDefault:
+class TestNoCaptureTimeWithoutFileTime:
     """
-    An image with a GPS position but no capture time fails, unless the file
-    time is asked for: the error says how to fix it
+    Without use_file_time (--no_file_time_as_capture_time, or video_process),
+    an image with a GPS position but no capture time fails: the error says how
+    to fix it
     """
 
     def test_exif(self, tmp_path: Path):
@@ -530,7 +530,7 @@ class TestNoCaptureTimeByDefault:
 
         assert str(info.value) == NO_CAPTURE_TIME
 
-    def test_an_image_on_a_track_is_not_told_to_use_the_file_time(self, tmp_path: Path):
+    def test_an_image_on_a_track_is_not_said_to_have_gps(self, tmp_path: Path):
         image = _write_image_with_dates(tmp_path / "image.jpg", {})
 
         with pytest.raises(exceptions.MapillaryGeoTaggingError) as info:
@@ -541,7 +541,7 @@ class TestNoCaptureTimeByDefault:
 
 class TestFileTimeForImagesWithoutCaptureTime:
     """
-    Asked for (--use_file_time_as_capture_time), an image with a GPS position
+    With use_file_time (process, by default), an image with a GPS position
     but no capture time in its metadata gets the earlier of its file
     modification and creation times, with a warning, but not where the capture
     time places it on a track
