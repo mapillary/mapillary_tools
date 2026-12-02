@@ -307,6 +307,13 @@ Images are placed on the track by their capture time; videos by the times of the
 - Files outside the track fail with `MapillaryOutsideGPXTrackError`: images captured before the track starts,
   after it ends, or in a gap of more than an hour between two points (such as between two trips in one file).
   Set `MAPILLARY_TOOLS_MAX_GPX_GAP_SECONDS` to allow longer gaps.
+- GPS loggers, such as the Mapillary apps, start a new GPX track segment (`<trkseg>`) where they lost the GPS.
+  `process` keeps such a gap inside a video in its description (`MAPGPSTrackGaps`), where the next segment starts
+  more than 5 seconds (`MAPILLARY_TOOLS_MAX_GPX_SEGMENT_GAP_SECONDS`) after the previous one ends, with no point
+  of another segment in between. Where the start or the end of the video falls in such a gap, the fixes on its far
+  side are left out, and the video has no position until the first fix after the gap (or after the last one before
+  it). The track of a video without a GPS clock that lasts twice as long as the video or more may be that of a
+  timelapse, and keeps no gap. Sampling (`video_process`) still places frames across these gaps.
 - If the camera and GPS clocks differ, `--interpolation_offset_time N` adds N seconds to the capture times before
   placing them. It moves videos geotagged from a track too: in a folder with images and videos, an offset that
   fixes the image camera clock can push the videos off their tracks. Process the images alone with
@@ -620,6 +627,7 @@ in the user data folder (or `MAPILLARY_TOOLS_EXIFTOOL_INSTALL_DIR`) and prints t
 | `MAPILLARY_TOOLS_EXIFTOOL_INSTALL_DIR`     | in the user data folder       | Where `install_exiftool` installs ExifTool.                  |
 | `MAPILLARY_TOOLS_FFMPEG_PATH`, `MAPILLARY_TOOLS_FFPROBE_PATH` | `ffmpeg`, `ffprobe` | The FFmpeg executables.                                  |
 | `MAPILLARY_TOOLS_MAX_GPX_GAP_SECONDS`      | 3600                          | The longest gap in a GPX or NMEA track that files can be placed in, and how far from the rest of a track ExifTool points can be. |
+| `MAPILLARY_TOOLS_MAX_GPX_SEGMENT_GAP_SECONDS` | 5                         | The longest time between two segments of a GPX track inside a video that `process` keeps no gap for. |
 | `MAPILLARY_UPLOAD_HISTORY_PATH`            | in the user data folder       | Where the upload history is kept.                            |
 | `MAPILLARY_TOOLS_MAX_SEQUENCE_LENGTH`      | 1000                          | The most images in a sequence.                               |
 | `MAPILLARY_TOOLS_MAX_CAPTURE_SPEED_KMH`    | 400                           | The fastest average speed that passes the speed check.       |

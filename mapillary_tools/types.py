@@ -85,6 +85,11 @@ class VideoMetadata:
     warnings: list[exceptions.MapillaryProcessWarning] = dataclasses.field(
         default_factory=list, compare=False, repr=False
     )
+    # The gaps of the track inside the video, where the GPS was lost: the
+    # video times (seconds) of the points on either side of each, in time
+    # order. Set by geotagging from a GPX track, which says where the GPS was
+    # lost by starting a new segment
+    track_gaps: list[tuple[float, float]] = dataclasses.field(default_factory=list)
 
     def update_md5sum(self) -> None:
         if self.md5sum is None:

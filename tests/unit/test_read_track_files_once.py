@@ -299,7 +299,7 @@ def test_images_warn_of_the_tracks_once(tmp_path: Path, parses: list[int], caplo
 
     assert len(points) == 4
     assert len(parses) == 1
-    assert caplog.text.count("Found 2 tracks in the GPX file") == 1
+    assert caplog.text.count("Found 2 track segments in the GPX file") == 1
 
 
 def test_videos_warn_of_the_tracks_once(tmp_path: Path, parses: list[int], caplog):
@@ -313,7 +313,7 @@ def test_videos_warn_of_the_tracks_once(tmp_path: Path, parses: list[int], caplo
 
     assert len(points) == 4
     assert len(parses) == 1
-    assert caplog.text.count("Found 2 tracks") == 1
+    assert caplog.text.count("Found 2 track segments") == 1
 
 
 def test_video_points_are_copies(tmp_path: Path, parses: list[int]):

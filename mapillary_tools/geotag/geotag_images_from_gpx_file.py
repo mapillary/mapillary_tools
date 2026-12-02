@@ -66,7 +66,7 @@ def _read_gpx_points(source_path: Path) -> list[geo.Point]:
         utils.warn_once(
             source_path,
             ("tracks", len(tracks)),
-            "Found %s tracks in the GPX file %s. Will merge points in all the tracks as a single track for interpolation",
+            "Found %s track segments in the GPX file %s. Will merge their points into one track by time for interpolation",
             len(tracks),
             source_path,
         )

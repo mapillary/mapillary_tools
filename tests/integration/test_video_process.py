@@ -311,7 +311,9 @@ def test_video_process_reads_a_gpx_file_of_several_videos_once(
 
     assert len(descs) == 6, descs
     assert all("error" not in desc for desc in descs), descs
-    assert process.stderr.count("Found 2 tracks in the GPX file") == 1, process.stderr
+    assert process.stderr.count("Found 2 track segments in the GPX file") == 1, (
+        process.stderr
+    )
 
 
 def test_video_process_by_interval_with_a_video_gpx(setup_data: py.path.local):
