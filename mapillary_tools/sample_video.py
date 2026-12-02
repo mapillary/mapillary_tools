@@ -136,9 +136,10 @@ def _parse_video_start_time(value: str) -> datetime.datetime:
             int(fraction),
             tzinfo=tz,
         )
-    except ValueError as ex:
+        # At the ends of the datetime range, UTC may be out of it
+        return dt.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError) as ex:
         raise ValueError(f"Invalid video start time {value}: {ex}") from ex
-    return dt.astimezone(datetime.timezone.utc)
 
 
 def _normalize_path(

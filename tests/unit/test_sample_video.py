@@ -240,6 +240,9 @@ class TestParseVideoStartTime:
             "2020-12-28T13:36:36+24:00",
             "2020-12-28T13:36:36+05:60",
             "2020-12-28T13:36:36+1",
+            # In UTC, out of the range of datetime
+            "0001-01-01T00:30+01:00",
+            "9999-12-31T23:59-01:00",
         ],
     )
     def test_refuses_an_invalid_time(self, value: str):
