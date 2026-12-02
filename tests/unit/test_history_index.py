@@ -96,8 +96,17 @@ def test_finds_what_the_records_hold(history_path, tmp_path):
             fingerprint.fingerprint_file(uploaded_image)
         ) == pytest.approx(2.0)
         assert uploaded.last_uploaded_at("0" * 32) is None
+        assert uploaded.is_recorded(fingerprint.fingerprint_file(other_image))
+        assert not uploaded.is_recorded(fingerprint.fingerprint_file(new_size))
+        assert not uploaded.is_recorded("0" * 32)
     finally:
         uploaded.close()
+
+    # Also when every record is read
+    read = history.read_uploaded_files()
+    assert read is not None
+    assert read.is_recorded(fingerprint.fingerprint_file(other_image))
+    assert not read.is_recorded(fingerprint.fingerprint_file(new_size))
 
     # As without the index
     scanned = history.read_uploaded_files()

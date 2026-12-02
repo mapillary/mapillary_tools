@@ -140,13 +140,19 @@ class UploadedFilesIndex:
             file_fingerprint = fingerprint.fingerprint_file(path)
             if fingerprints is not None:
                 fingerprints[path] = file_fingerprint
-        if file_fingerprint not in self._added.uploaded_at and not self._lookup(
-            "SELECT 1 FROM files WHERE fingerprint = ? LIMIT 1",
-            (bytes.fromhex(file_fingerprint),),
-            lambda read: file_fingerprint in read.uploaded_at,
-        ):
+        if not self.is_recorded(file_fingerprint):
             return None
         return file_fingerprint
+
+    def is_recorded(self, file_fingerprint: str) -> bool:
+        """Whether a file of the fingerprint was uploaded"""
+        return file_fingerprint in self._added.uploaded_at or bool(
+            self._lookup(
+                "SELECT 1 FROM files WHERE fingerprint = ? LIMIT 1",
+                (bytes.fromhex(file_fingerprint),),
+                lambda read: read.is_recorded(file_fingerprint),
+            )
+        )
 
     def last_uploaded_at(self, file_fingerprint: str) -> float | None:
         """When the file of the fingerprint was last uploaded, if known"""

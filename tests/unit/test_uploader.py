@@ -1292,6 +1292,11 @@ class TestImageSequenceUploader:
             uploader.upload_key(image_paths)
         }
         assert uploader.upload_key(image_paths) != uploader.upload_key(image_paths[:1])
+        # A part of them uploaded on its own
+        assert uploader.upload_key(image_paths, part="a") not in [
+            uploader.upload_key(image_paths),
+            uploader.upload_key(image_paths, part="b"),
+        ]
 
     def test_image_sequence_uploader_event_emission(
         self, setup_unittest_data: py.path.local

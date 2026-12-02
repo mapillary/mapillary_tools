@@ -97,6 +97,34 @@ class VideoMetadata:
                 self.md5sum = utils.md5sum_fp(fp).hexdigest()
 
 
+def split_track_at_gaps(
+    points: T.Iterable[geo.Point], gaps: T.Iterable[tuple[float, float]]
+) -> list[list[geo.Point]]:
+    """
+    The parts of a track between its gaps (see VideoMetadata.track_gaps), in
+    time order. A point inside a gap is in no part, and no part is empty
+
+    >>> p = lambda t: geo.Point(time=t, lat=0, lon=0, alt=None, angle=None)
+    >>> [[q.time for q in part] for part in split_track_at_gaps([p(0), p(1), p(5), p(6), p(9)], [(1, 5), (6, 9)])]
+    [[0, 1], [5, 6], [9]]
+    >>> [[q.time for q in part] for part in split_track_at_gaps([p(0), p(1), p(3), p(5)], [(1, 5), (8, 9)])]
+    [[0, 1], [5]]
+    >>> [[q.time for q in part] for part in split_track_at_gaps([p(2), p(5)], [(0, 1)])]
+    [[2, 5]]
+    """
+    sorted_gaps = sorted(gaps)
+    parts: list[list[geo.Point]] = [[]]
+    gap_idx = 0
+    for point in sorted(points, key=lambda p: p.time):
+        while gap_idx < len(sorted_gaps) and sorted_gaps[gap_idx][1] <= point.time:
+            gap_idx += 1
+            parts.append([])
+        if gap_idx < len(sorted_gaps) and sorted_gaps[gap_idx][0] < point.time:
+            continue
+        parts[-1].append(point)
+    return [part for part in parts if part]
+
+
 @dataclasses.dataclass
 class ErrorMetadata:
     filename: Path

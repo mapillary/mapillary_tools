@@ -29,6 +29,7 @@ from mapillary_tools.commands import (
     upload as upload_command,
 )
 
+from .test_upload_video_pieces import _metadata as _pieces_metadata, _write_video
 from .test_uploader import _write_empty_mp4
 
 TEST_IMAGE_DIR = Path(__file__).parent.parent.joinpath("data", "images")
@@ -495,3 +496,76 @@ def test_video_process_and_upload_rejects_delete_after_upload(
         commands.main()
     assert exc_info.value.code == 2
     assert "unrecognized arguments: --delete_after_upload" in capsys.readouterr().err
+
+
+def test_deletes_a_video_uploaded_in_pieces_after_all_its_pieces_finished(
+    tmp_path: Path, server: _Server, caplog: pytest.LogCaptureFixture
+):
+    caplog.set_level(logging.INFO)
+    video_path = _write_video(tmp_path / "videos" / "video.mp4")
+    server.watched_paths = [video_path]
+
+    upload.upload(
+        video_path.parent,
+        USER_ITEMS,
+        num_upload_workers=1,
+        _metadatas_from_process=[_pieces_metadata(video_path)],
+        delete_after_upload=True,
+    )
+
+    # Kept until its last piece finished
+    assert server.existing_at_finish == [[video_path], [video_path]]
+    assert not video_path.exists()
+    assert "1 uploaded files deleted" in caplog.text
+
+
+def test_keeps_a_video_uploaded_in_pieces_until_all_its_pieces_finish_in_a_run(
+    tmp_path: Path,
+    server: _Server,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    caplog.set_level(logging.INFO)
+    video_path = _write_video(tmp_path / "videos" / "video.mp4")
+    metadata = _pieces_metadata(video_path)
+    finish_upload = server.finish_upload
+    finished = []
+
+    def _finish_the_first_piece_only(*args, **kwargs):
+        if finished:
+            raise uploader.SequenceError("The second piece failed")
+        finished.append(True)
+        return finish_upload(*args, **kwargs)
+
+    monkeypatch.setattr(api_v4, "finish_upload", _finish_the_first_piece_only)
+
+    def _upload(**kwargs):
+        caplog.clear()
+        upload.upload(
+            video_path.parent,
+            USER_ITEMS,
+            num_upload_workers=1,
+            _metadatas_from_process=[metadata],
+            delete_after_upload=True,
+            **kwargs,
+        )
+
+    _upload()
+
+    assert finished == [True]
+    assert video_path.exists()
+    assert "0 uploaded files deleted" in caplog.text
+
+    # The first piece is skipped as uploaded before, so the video is kept
+    monkeypatch.setattr(api_v4, "finish_upload", finish_upload)
+    _upload()
+
+    assert "Skipping video.mp4 (piece 1 of 2), already uploaded" in caplog.text
+    assert video_path.exists()
+    assert "0 uploaded files deleted" in caplog.text
+
+    # All its pieces uploaded in this run
+    _upload(reupload=True)
+
+    assert not video_path.exists()
+    assert "1 uploaded files deleted" in caplog.text

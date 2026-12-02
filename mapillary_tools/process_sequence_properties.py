@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import itertools
 import logging
@@ -283,16 +284,16 @@ def _check_video_limits(
 
     for video_metadata in video_metadatas:
         try:
-            # Not stationary: no position of it is known
-            if not video_metadata.points:
-                raise exceptions.MapillaryVideoGPSNotFoundError("No GPS points found")
-
-            is_stationary = _is_video_stationary(
-                video_metadata.points,
-                max_radius_in_meters=max_radius_for_stationary_check,
-            )
-            if is_stationary:
-                raise exceptions.MapillaryStationaryVideoError("Stationary video")
+            if video_metadata.track_gaps:
+                video_metadata = _check_video_parts(
+                    video_metadata,
+                    max_capture_speed_kmh,
+                    max_radius_for_stationary_check,
+                )
+            else:
+                _check_video_not_stationary(
+                    video_metadata.points, max_radius_for_stationary_check
+                )
 
             if max_sequence_filesize_in_bytes is not None:
                 video_filesize = (
@@ -305,25 +306,8 @@ def _check_video_limits(
                         f"Video file size {humanize.naturalsize(video_filesize)} exceeds max allowed {humanize.naturalsize(max_sequence_filesize_in_bytes)}",
                     )
 
-            contains_null_island = any(
-                p.lat == 0 and p.lon == 0 for p in video_metadata.points
-            )
-            if contains_null_island:
-                raise exceptions.MapillaryNullIslandError(
-                    "GPS coordinates in Null Island (0, 0)"
-                )
-
-            avg_speed_kmh = (
-                geo.avg_speed(video_metadata.points) * 3.6
-            )  # Convert m/s to km/h
-            too_fast = (
-                len(video_metadata.points) >= 2
-                and avg_speed_kmh > max_capture_speed_kmh
-            )
-            if too_fast:
-                raise exceptions.MapillaryCaptureSpeedTooFastError(
-                    f"Capture speed {avg_speed_kmh:.3f} km/h exceeds max allowed {max_capture_speed_kmh:.3f} km/h",
-                )
+            if not video_metadata.track_gaps:
+                _check_video_positions(video_metadata.points, max_capture_speed_kmh)
 
             # Fail here, where the process summary shows it, a video that
             # the upload would fail
@@ -351,6 +335,93 @@ def _check_video_limits(
             output_video_metadatas.append(video_metadata)
 
     return output_video_metadatas, error_metadatas
+
+
+def _check_video_not_stationary(
+    points: T.Sequence[geo.Point], max_radius_for_stationary_check: float
+) -> None:
+    """
+    Raise MapillaryDescriptionError if the track of a video, or of a part of
+    it uploaded as a sequence of its own, has no point, or stays in one place
+    """
+    # Not stationary: no position of it is known
+    if not points:
+        raise exceptions.MapillaryVideoGPSNotFoundError("No GPS points found")
+
+    is_stationary = _is_video_stationary(
+        points, max_radius_in_meters=max_radius_for_stationary_check
+    )
+    if is_stationary:
+        raise exceptions.MapillaryStationaryVideoError("Stationary video")
+
+
+def _check_video_positions(
+    points: T.Sequence[geo.Point], max_capture_speed_kmh: float
+) -> None:
+    """
+    Raise MapillaryDescriptionError if the track of a video, or of a part of
+    it uploaded as a sequence of its own, has a position at Null Island, or
+    moves too fast
+    """
+    contains_null_island = any(p.lat == 0 and p.lon == 0 for p in points)
+    if contains_null_island:
+        raise exceptions.MapillaryNullIslandError(
+            "GPS coordinates in Null Island (0, 0)"
+        )
+
+    avg_speed_kmh = geo.avg_speed(points) * 3.6  # Convert m/s to km/h
+    too_fast = len(points) >= 2 and avg_speed_kmh > max_capture_speed_kmh
+    if too_fast:
+        raise exceptions.MapillaryCaptureSpeedTooFastError(
+            f"Capture speed {avg_speed_kmh:.3f} km/h exceeds max allowed {max_capture_speed_kmh:.3f} km/h",
+        )
+
+
+def _check_video_parts(
+    video_metadata: types.VideoMetadata,
+    max_capture_speed_kmh: float,
+    max_radius_for_stationary_check: float,
+) -> types.VideoMetadata:
+    """
+    Check each part of the track of a video between its gaps, which is
+    uploaded as a sequence of its own (see types.VideoMetadata.track_gaps),
+    and return the video with the parts that pass. A part with fewer than 2
+    points, which places no frame, or one that fails a check, is left out
+    with a warning, and the gaps on either side of it become one. Raise the
+    error of the first part if none passes.
+    """
+    parts = types.split_track_at_gaps(video_metadata.points, video_metadata.track_gaps)
+    passed: list[list[geo.Point]] = []
+    first_error: exceptions.MapillaryDescriptionError | None = None
+    for idx, part in enumerate(parts):
+        try:
+            if len(part) < 2:
+                raise exceptions.MapillaryVideoGPSNotFoundError(
+                    "Only 1 GPS point between gaps of the track"
+                )
+            _check_video_not_stationary(part, max_radius_for_stationary_check)
+            _check_video_positions(part, max_capture_speed_kmh)
+        except exceptions.MapillaryDescriptionError as ex:
+            if first_error is None:
+                first_error = ex
+            LOG.warning(
+                f"{_video_name(video_metadata)}: Leaving out part {idx + 1} of {len(parts)} between gaps of the track, from {round(part[0].time, 3)} to {round(part[-1].time, 3)} seconds into the video: {ex}"
+            )
+        else:
+            passed.append(part)
+
+    if not passed:
+        if first_error is None:
+            raise exceptions.MapillaryVideoGPSNotFoundError("No GPS points found")
+        raise first_error
+
+    return dataclasses.replace(
+        video_metadata,
+        points=[p for part in passed for p in part],
+        track_gaps=[
+            (before[-1].time, after[0].time) for before, after in geo.pairwise(passed)
+        ],
+    )
 
 
 def _movie_timescale(video_path: Path) -> int | None:

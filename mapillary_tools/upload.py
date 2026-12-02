@@ -159,6 +159,8 @@ def upload(
     )
     deleted_count = 0
     not_deleted_count = 0
+    # How many pieces of each video uploaded in pieces have finished
+    finished_pieces: dict[Path, int] = {}
 
     # The real uploading happens sequentially here
     try:
@@ -166,17 +168,25 @@ def upload(
             if result.error is not None:
                 upload_error = _continue_or_fail(result.error)
                 upload_name: str | None = None
-                if isinstance(upload_error, OSError) and upload_error.filename is None:
+                if result.video_piece_idx is not None or (
+                    isinstance(upload_error, OSError) and upload_error.filename is None
+                ):
                     # Unlike an error opening a file, an error reading it does
-                    # not name the file
-                    upload_name = _upload_name(key)
+                    # not name the file, and few errors name the piece of a
+                    # video that they failed
+                    upload_name = _upload_name(key, result)
+                    # Such as uploader.FileReadError, which names its upload
+                    if str(upload_error).startswith(f"{upload_name}: "):
+                        upload_name = None
                 log_exception(upload_error, upload_name=upload_name)
                 if not isinstance(upload_error, UploadedAlready):
-                    send_upload_error(key, upload_error, upload_name)
+                    send_upload_error(key, result, upload_error, upload_name)
                 upload_errors.append(upload_error)
             else:
                 upload_successes += 1
-                if delete_uploaded:
+                if delete_uploaded and _finishes_its_files(
+                    key, result, finished_pieces
+                ):
                     # Mapillary confirmed the upload with its cluster ID,
                     # and the upload history (on upload_finished) is done
                     # with the files
@@ -430,6 +440,7 @@ def _setup_history(
                 LOG.warning("Failed to look %s up in upload history: %s", filename, ex)
                 return
             if file_fingerprint is None:
+                check_video_piece(payload)
                 return
             found.append(file_fingerprint)
 
@@ -442,37 +453,117 @@ def _setup_history(
             ]
             skip_or_reupload(payload, max(uploaded_ats, default=None))
 
-    @emitter.on("upload_finished")
-    def write_history(payload: uploader.Progress):
-        if nofinish:
-            return
+    def video_piece_fingerprints(payload: uploader.Progress) -> list[str] | None:
+        """
+        The fingerprints of the pieces of a video uploaded in pieces, each
+        recorded on its own, in order, or None for any other upload
+        """
+        keys = payload.get("video_piece_keys")
+        if keys is None:
+            return None
+        (filename,) = uploaded_filenames(payload)
+        file_fingerprint = fingerprints.get(filename)
+        if file_fingerprint is None:
+            file_fingerprint = fingerprint.fingerprint_file(filename)
+            fingerprints[filename] = file_fingerprint
+        return [fingerprint.part_fingerprint(file_fingerprint, key) for key in keys]
 
+    def check_video_piece(payload: uploader.Progress) -> None:
+        """
+        Skip a piece of a video found in the upload history, where the video
+        is not: an upload of the video that stopped after some of its pieces
+        """
         try:
-            files = [
-                history.UploadedFile(
-                    filename,
-                    utils.get_file_size(filename),
-                    fingerprints.get(filename)
-                    or fingerprint.fingerprint_file(filename),
-                )
-                for filename in uploaded_filenames(payload)
-            ]
-            history.write_uploaded_files(
-                files, upload_run_params, T.cast(JSONDict, payload)
+            piece_fingerprints = video_piece_fingerprints(payload)
+        except OSError as ex:
+            LOG.warning(
+                "Failed to look %s up in upload history: %s",
+                payload.get("import_path"),
+                ex,
             )
+            return
+        if piece_fingerprints is None:
+            return
+        piece_fingerprint = piece_fingerprints[payload["video_piece_idx"]]
+        if not uploaded.is_recorded(piece_fingerprint):
+            return
+        try:
+            record_video_if_complete(payload, piece_fingerprints)
         except OSError:
             LOG.warning(
                 "Error writing upload history for %s",
                 uploader.Uploader._upload_name(payload),
                 exc_info=True,
             )
-            return
+        skip_or_reupload(payload, uploaded.last_uploaded_at(piece_fingerprint))
 
+    def record_video_if_complete(
+        payload: uploader.Progress, piece_fingerprints: list[str]
+    ) -> None:
+        """
+        Record a video uploaded in pieces as uploaded, as any other video,
+        once all of its pieces are
+        """
+        if not all(uploaded.is_recorded(fp) for fp in piece_fingerprints):
+            return
+        (filename,) = uploaded_filenames(payload)
+        record(
+            [
+                history.UploadedFile(
+                    filename, utils.get_file_size(filename), fingerprints[filename]
+                )
+            ],
+            payload,
+        )
+
+    def record(files: list[history.UploadedFile], payload: uploader.Progress) -> None:
+        history.write_uploaded_files(
+            files, upload_run_params, T.cast(JSONDict, payload)
+        )
         uploaded_at = payload.get("upload_end_time")
         uploaded.add(
             files,
             uploaded_at if isinstance(uploaded_at, (int, float)) else None,
         )
+
+    @emitter.on("upload_finished")
+    def write_history(payload: uploader.Progress):
+        if nofinish:
+            return
+
+        try:
+            piece_fingerprints = video_piece_fingerprints(payload)
+            if piece_fingerprints is None:
+                files = [
+                    history.UploadedFile(
+                        filename,
+                        utils.get_file_size(filename),
+                        fingerprints.get(filename)
+                        or fingerprint.fingerprint_file(filename),
+                    )
+                    for filename in uploaded_filenames(payload)
+                ]
+                record(files, payload)
+            else:
+                # Recorded on its own: the video is once all its pieces are
+                (filename,) = uploaded_filenames(payload)
+                record(
+                    [
+                        history.UploadedFile(
+                            filename,
+                            utils.get_file_size(filename),
+                            piece_fingerprints[payload["video_piece_idx"]],
+                        )
+                    ],
+                    payload,
+                )
+                record_video_if_complete(payload, piece_fingerprints)
+        except OSError:
+            LOG.warning(
+                "Error writing upload history for %s",
+                uploader.Uploader._upload_name(payload),
+                exc_info=True,
+            )
 
     return uploaded
 
@@ -497,6 +588,10 @@ def _setup_tdqm(emitter: uploader.EventEmitter) -> None:
             desc = (
                 f"Uploading {filetype} {os.path.basename(import_path)} ({nth}/{total})"
             )
+        piece_idx = payload.get("video_piece_idx")
+        piece_keys = payload.get("video_piece_keys")
+        if piece_idx is not None and piece_keys is not None:
+            desc += f" piece {piece_idx + 1}/{len(piece_keys)}"
         upload_pbar = tqdm(
             total=payload["entity_size"],
             desc=desc,
@@ -594,14 +689,18 @@ def _setup_ipc(emitter: uploader.EventEmitter):
 
 def _setup_upload_error_ipc(
     candidates: _UploadCandidates,
-) -> T.Callable[[str | types.VideoMetadata | Path, Exception, str | None], None]:
+) -> T.Callable[
+    [str | types.VideoMetadata | Path, uploader.UploadResult, Exception, str | None],
+    None,
+]:
     """
     Return the function that sends the "upload_error" event of a failed
     upload, with its error as logged, so that the parent process (such as
     Desktop Uploader) can tell the user which uploads failed and why.
 
-    It is sent once for each image sequence, video or zip file that fails while
-    the other uploads carry on, whether it failed before its "upload_start"
+    It is sent once for each image sequence, video (or piece of a video, with
+    the fields of the piece as in its progress events) or zip file that fails
+    while the other uploads carry on, whether it failed before its "upload_start"
     (such as a video that can't be opened) or after it. "upload_failed" is sent
     only for a failure after "upload_start", and carries no error. It is not
     sent for the uploads skipped as already uploaded, nor for an error that
@@ -613,6 +712,7 @@ def _setup_upload_error_ipc(
 
     def send_upload_error(
         key: str | types.VideoMetadata | Path,
+        result: uploader.UploadResult,
         error: Exception,
         upload_name: str | None,
     ) -> None:
@@ -624,6 +724,12 @@ def _setup_upload_error_ipc(
                 "file_type": key.filetype.value,
                 "import_path": str(key.filename),
             }
+            if result.video_piece_idx is not None and result.video_piece_keys:
+                payload["sequence_md5sum"] = uploader.upload_key(
+                    [key.filename], part=result.video_piece_keys[result.video_piece_idx]
+                )
+                payload["video_piece_idx"] = result.video_piece_idx
+                payload["video_piece_keys"] = result.video_piece_keys
         elif isinstance(key, Path):
             payload = {"file_type": FileType.ZIP.value, "import_path": str(key)}
         else:
@@ -773,7 +879,14 @@ def _show_upload_summary(
             if file_type == FileType.IMAGE.value:
                 LOG.info(f"{len(typed_stats)} sequences uploaded")
             else:
-                LOG.info(f"{len(typed_stats)} {file_type} uploaded")
+                # A video uploaded in pieces is uploaded as several sequences
+                file_count = len({stat.get("import_path") for stat in typed_stats})
+                if file_count < len(typed_stats):
+                    LOG.info(
+                        f"{file_count} {file_type} uploaded, as {len(typed_stats)} sequences"
+                    )
+                else:
+                    LOG.info(f"{len(typed_stats)} {file_type} uploaded")
 
         summary = _summarize(stats)
         LOG.info(f"{humanize.naturalsize(summary['size'] * 1024 * 1024)} read in total")
@@ -926,12 +1039,21 @@ def _gen_upload_everything(
     yield from uploader.ZipUploader.upload_zipfiles(mly_uploader, candidates.zip_paths)
 
 
-def _upload_name(key: str | types.VideoMetadata | Path) -> str:
+def _upload_name(
+    key: str | types.VideoMetadata | Path, result: uploader.UploadResult | None = None
+) -> str:
     """
-    The name of an upload of _gen_upload_everything by its key, as
-    Uploader._upload_name names it: the sequence UUID, or the video or zip file
+    The name of an upload of _gen_upload_everything by its key and result, as
+    Uploader._upload_name names it: the sequence UUID, or the video (and its
+    piece) or zip file
     """
     if isinstance(key, types.VideoMetadata):
+        if (
+            result is not None
+            and result.video_piece_idx is not None
+            and result.video_piece_keys
+        ):
+            return f"{key.filename.name} (piece {result.video_piece_idx + 1} of {len(result.video_piece_keys)})"
         return key.filename.name
     elif isinstance(key, Path):
         return key.name
@@ -953,6 +1075,24 @@ def _uploaded_file_paths(
         return [key]
     else:
         return [metadata.filename for metadata in sequences.get(key, [])]
+
+
+def _finishes_its_files(
+    key: str | types.VideoMetadata | Path,
+    result: uploader.UploadResult,
+    finished_pieces: dict[Path, int],
+) -> bool:
+    """
+    Whether a finished upload, of the files of **key**, finishes their
+    uploads. That of a piece of a video does only if all its pieces have
+    finished, as counted in **finished_pieces**: the video is kept if one of
+    them fails, or is skipped as uploaded before, to upload it again
+    """
+    if result.video_piece_keys is None or not isinstance(key, types.VideoMetadata):
+        return True
+    finished = finished_pieces.get(key.filename, 0) + 1
+    finished_pieces[key.filename] = finished
+    return finished == len(result.video_piece_keys)
 
 
 def _delete_uploaded_files(paths: T.Sequence[Path]) -> tuple[int, int]:
