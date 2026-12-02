@@ -243,8 +243,8 @@ Gotchas:
   command stops (exit code 2) when an image reaches the source.
 - The GPS log of a 70mai dashcam is in UTC on some cameras and 8 hours behind UTC on others. The names of the
   clips, which have the time of the camera's clock, tell which, if that clock is set to local time. A clip whose
-  log can't be told fails with a warning. A clock set to UTC with a log 8 hours behind is taken as a log in UTC
-  in a zone at UTC+8, so the clips get times 8 hours early.
+  log can't be told fails with a warning, as do the clips of a clock set to UTC with a log 8 hours behind, except
+  from about 60°E to 180°E: there they are taken as a log in UTC in a zone at UTC+8, and get times 8 hours early.
 
 ### --video_geotag_source
 

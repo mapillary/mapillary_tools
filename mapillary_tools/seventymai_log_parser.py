@@ -35,8 +35,10 @@ log in UTC, it reads as a log 8 hours behind in a zone at UTC+0, which fits from
 about 60°W to 60°E. So that reading is not counted: such a clip takes the clock of
 the other clips, if they tell. A log 8 hours behind in a zone at UTC+0 (the UK in
 winter, Iceland, West Africa) is not told by its own clip names either. A clock in
-UTC with a log 8 hours behind reads as a log in UTC in a zone at UTC+8, which can't
-be told from a log in UTC in China (UTC+8): it is taken as such, 8 hours early.
+UTC with a log 8 hours behind reads as a log 8 hours behind in a zone at UTC+0,
+which is not counted, or as a log in UTC in a zone at UTC+8, which fits only from
+about 60°E to 180°E. So it is not told, except there: it can't be told from a log
+in UTC in China (UTC+8), and is taken as such, 8 hours early.
 
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
