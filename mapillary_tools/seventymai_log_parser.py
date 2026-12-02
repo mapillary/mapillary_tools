@@ -87,6 +87,10 @@ _AFTER_CLIP = "clip"
 # they are not of the clip as it is (e.g. a timelapse)
 _MAX_EXCESS_SECONDS = 5.0
 
+# The time that some cameras write in the rows before they have the time of the
+# GPS: the start of 2021 in China (UTC+8). Others write 0 or -28801
+_PLACEHOLDER_TIME = 1609430400
+
 # The seconds to add to the times of a log to make them UTC: none, or 8 hours
 # if the camera takes the UTC time of its GPS for the local time of China
 _CLOCK_SHIFTS = (0, 8 * 3600)
@@ -413,6 +417,8 @@ def _parse_row(line: bytes) -> _Row | None:
     _Row(fix=None)
     >>> _parse_row(b"-28801,A,47.376900,8.541700,9000,1250,100,1,-18,NO20240601-121500-000123F.MP4,0,0,0")
     _Row(fix=None)
+    >>> _parse_row(b"1609430400,A,47.376900,8.541700,9000,1250,100,1,-18,NO20240601-121500-000123F.MP4,0,0,0")
+    _Row(fix=None)
     >>> _parse_row(b"1717236900,A,47.376900,8.5417") is None
     True
     """
@@ -430,6 +436,7 @@ def _parse_row(line: bytes) -> _Row | None:
     if (
         fields[1].strip().upper() != b"A"
         or unix_time <= 0
+        or unix_time == _PLACEHOLDER_TIME
         or not (math.isfinite(lat) and math.isfinite(lon))
         or not (-90 <= lat <= 90 and -180 <= lon <= 180)
         or (lat == 0 and lon == 0)

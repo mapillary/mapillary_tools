@@ -215,11 +215,20 @@ def test_first_fix_came_a_few_seconds_late(tmp_path: Path):
     assert _extract(video_path) == _expected(times, times[0])
 
 
-def test_rows_without_a_fix_before_the_first_fix(tmp_path: Path):
+@pytest.mark.parametrize(
+    "no_fix_row",
+    [
+        _no_fix_row(),
+        # Placeholder times of a position without the time of the GPS
+        f"1609430400,A,47.376900,8.541700,0,0,0.00,0.00,0.00,{CLIP},0,0,0",
+        f"-28801,A,47.376900,8.541700,0,0,0,0,0,{CLIP},0,0,0",
+    ],
+)
+def test_rows_without_a_fix_before_the_first_fix(tmp_path: Path, no_fix_row: str):
     # Others write rows without a fix until then
     video_path = _clip(tmp_path)
     times = [t for t in CLIP_TIMES if START + 3 <= t]
-    _write(tmp_path, [_no_fix_row(), _no_fix_row(), *_rows(times)])
+    _write(tmp_path, [no_fix_row, no_fix_row, *_rows(times)])
 
     assert _extract(video_path) == _expected(times, times[-1] - 60.0)
 
