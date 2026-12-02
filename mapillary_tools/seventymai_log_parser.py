@@ -40,6 +40,11 @@ which is not counted, or as a log in UTC in a zone at UTC+8, which fits only fro
 about 60°E to 180°E. So it is not told, except there: it can't be told from a log
 in UTC in China (UTC+8), and is taken as such, 8 hours early.
 
+The rows name the clips of the front camera (NO20240601-121500-000123F.MP4). A clip
+of another camera, such as the rear one (...000123B.MP4), is recorded with the front
+clip of the same name but for the letter of its camera, so it takes the rows of
+that clip if the logs name no clip of its own.
+
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
 row of the clip within about a second of its start, and the last within a few
@@ -121,6 +126,10 @@ _MAX_DRIFT_HOURS = 0.5
 # (NO20240601-121500-000123F.MP4)
 _CLIP_CLOCK_PATTERN = re.compile(r"[a-z]*(\d{8}-\d{6})(?!\d)")
 
+# A clip name (casefolded) that ends with the letter of its camera, after its
+# number: F for the front camera
+_CAMERA_LETTER_PATTERN = re.compile(r"([a-z]*\d{8}-\d{6}-\d+)[a-z]")
+
 
 class _Row(T.NamedTuple):
     # (Unix time, latitude, longitude), or None if the row is not a valid fix
@@ -134,6 +143,9 @@ class _LogIndex(T.NamedTuple):
     # The seconds to add to the times of each clip to make them UTC, as its
     # file name tells (see _clock_shift_of_clip), for the clips whose name tells
     clock_shifts: dict[str, int]
+    # The clips by their name without the letter of their camera (see
+    # _front_clip_key)
+    clips_by_name: dict[str, list[str]]
 
 
 def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
@@ -154,21 +166,40 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
     if not log_paths:
         return None
 
+    logs: list[tuple[Path, _LogIndex]] = []
+    for log_path in log_paths:
+        try:
+            logs.append((log_path, _load_index(log_path)))
+        except OSError as ex:
+            LOG.warning("Unable to read the GPS log %s: %s", log_path, ex)
+    indices = [index for _, index in logs]
+
+    key = video_path.stem.casefold()
+    if not any(key in index.runs for index in indices):
+        # The logs name the clips of the front camera only: a clip of another
+        # camera takes the rows of the front clip that started with it
+        front_key = _front_clip_key(key, indices)
+        if front_key is None:
+            LOG.debug("No rows of %s in the GPS logs %s", video_path.name, log_paths)
+            return None
+        LOG.debug(
+            "Reading the GPS of %s from the rows of %s in the GPS logs",
+            video_path.name,
+            front_key,
+        )
+        key = front_key
+
     # The rows of the clip in the order the camera wrote them, which may be
     # continued in the next log, and whether they are the first rows that the
     # camera wrote after it started logging
-    key = video_path.stem.casefold()
     rows: list[_Row] = []
     first_logged: bool | None = None
-    indices: list[_LogIndex] = []
-    for log_path in log_paths:
+    for log_path, index in logs:
         try:
-            index = _load_index(log_path)
             clip_rows, begins = _read_clip_rows(log_path, index, key)
         except OSError as ex:
             LOG.warning("Unable to read the GPS log %s: %s", log_path, ex)
             continue
-        indices.append(index)
         if first_logged is None and begins is not None:
             first_logged = begins == _AFTER_HEADER
         rows.extend(clip_rows)
@@ -340,7 +371,13 @@ def _index_log(log_path: Path, size: int, mtime_ns: int) -> _LogIndex:
         if shift is not None:
             clock_shifts[key] = shift
 
-    return _LogIndex(runs=runs, clock_shifts=clock_shifts)
+    clips_by_name: dict[str, list[str]] = {}
+    for key in runs:
+        unlettered = _clip_name_without_camera(key)
+        if unlettered is not None:
+            clips_by_name.setdefault(unlettered, []).append(key)
+
+    return _LogIndex(runs=runs, clock_shifts=clock_shifts, clips_by_name=clips_by_name)
 
 
 def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
@@ -386,6 +423,48 @@ def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
         if hours < _MAX_ZONE_FROM_SOLAR_HOURS:
             return shift
     return None
+
+
+def _front_clip_key(key: str, indices: T.Sequence[_LogIndex]) -> str | None:
+    """
+    The clip in the logs that has the name of the clip but for the letter of its
+    camera at the end (F for the front camera), as the logs name the clips of the
+    front camera only. None if the logs name no such clip, or more than one
+
+    >>> index = _LogIndex(
+    ...     runs={"no20240601-121500-000123f": []},
+    ...     clock_shifts={},
+    ...     clips_by_name={"no20240601-121500-000123": ["no20240601-121500-000123f"]},
+    ... )
+    >>> _front_clip_key("no20240601-121500-000123b", [index])
+    'no20240601-121500-000123f'
+    >>> _front_clip_key("no20240601-121501-000123b", [index]) is None
+    True
+    """
+    name = _clip_name_without_camera(key)
+    if name is None:
+        return None
+    candidates = {
+        other
+        for index in indices
+        for other in index.clips_by_name.get(name, ())
+        if other != key
+    }
+    return candidates.pop() if len(candidates) == 1 else None
+
+
+def _clip_name_without_camera(key: str) -> str | None:
+    """
+    The name of a clip without the letter of its camera at its end, or None if
+    the name does not end with one
+
+    >>> _clip_name_without_camera("no20240601-121500-000123f")
+    'no20240601-121500-000123'
+    >>> _clip_name_without_camera("clip") is None
+    True
+    """
+    match = _CAMERA_LETTER_PATTERN.fullmatch(key)
+    return None if match is None else match.group(1)
 
 
 def _clock_shift(key: str, indices: T.Sequence[_LogIndex]) -> int | None:

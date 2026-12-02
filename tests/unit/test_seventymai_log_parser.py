@@ -295,6 +295,52 @@ def test_clip_names(tmp_path: Path, logged_name: str):
     assert _extract(video_path) == _expected(CLIP_TIMES, START)
 
 
+REAR_CLIP = "NO20240601-121500-000123B.MP4"
+
+
+@pytest.mark.parametrize("logged_name", [CLIP, "NO20240601-121500-000123F.MP44"])
+def test_rear_clip_takes_the_rows_of_the_front_clip(tmp_path: Path, logged_name: str):
+    # The logs name the clips of the front camera only
+    video_path = _clip(tmp_path, name=REAR_CLIP)
+    _write(
+        tmp_path,
+        [
+            *_rows(range(START - 60, START, 2), PREVIOUS_CLIP),
+            *_rows(CLIP_TIMES, logged_name),
+            *_rows(range(START + 60, START + 120, 2), NEXT_CLIP),
+        ],
+    )
+
+    assert _extract(video_path) == _expected(CLIP_TIMES, START)
+
+
+def test_clip_with_rows_of_its_own_takes_them(tmp_path: Path):
+    video_path = _clip(tmp_path, name=REAR_CLIP)
+    rear_times = [t for t in CLIP_TIMES if t <= START + 30]
+    _write(tmp_path, [*_rows(CLIP_TIMES), *_rows(rear_times, REAR_CLIP)])
+
+    assert _extract(video_path) == _expected(rear_times, START)
+
+
+@pytest.mark.parametrize(
+    "logged_names",
+    [
+        # Started a second later
+        ["NO20240601-121501-000123F.MP4"],
+        # Another number
+        ["NO20240601-121500-000124F.MP4"],
+        # Two clips of other cameras
+        [CLIP, "NO20240601-121500-000123I.MP4"],
+    ],
+)
+def test_rear_clip_without_one_front_clip(tmp_path: Path, logged_names: list[str]):
+    video_path = _clip(tmp_path, name=REAR_CLIP)
+    _write(tmp_path, [row for name in logged_names for row in _rows(CLIP_TIMES, name)])
+
+    with pytest.raises(exceptions.MapillaryVideoGPSNotFoundError):
+        NativeVideoExtractor(video_path).extract()
+
+
 def test_rows_continued_in_the_next_log(tmp_path: Path):
     video_path = _clip(tmp_path)
     _write(tmp_path, _rows(CLIP_TIMES[:10]), name="GPSData000001.txt")
