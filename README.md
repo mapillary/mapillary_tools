@@ -376,14 +376,17 @@ mapillary_tools process MY_IMAGE_DIR --geotag_source "gpx" --geotag_source_path 
 
 To geotag videos with a GPX file, the sample images are located along the GPS track by the time they were captured.
 A video whose own GPS records the time is synced to the track by that clock. For a video without one, specify its start
-time, in UTC, with `--video_start_time`. That start time applies to every video in the command, so to place several
-videos along one GPX file, run it once per video, each with its own start time:
+time with `--video_start_time`, in ISO 8601 with a UTC offset, or in UTC as `YYYY_MM_DD_HH_MM_SS_sss`. For a camera
+that records local time, such as GoPro MAX, give the offset of its clock (see the
+[command reference](https://github.com/mapillary/mapillary_tools/blob/main/docs/command_reference.md#sample_video)).
+That start time applies to every video in the command, so to place several videos along one GPX file, run it once
+per video, each with its own start time:
 
 ```sh
 mapillary_tools video_process MY_VIDEO.mp4 \
     --geotag_source "gpx" \
     --geotag_source_path MY_EXTERNAL_GPS.gpx \
-    --video_start_time 2025_03_14_07_00_30_000
+    --video_start_time 2025-03-14T08:00:30+01:00
 ```
 
 Without it, the track is assumed to start with the video. The creation time of a video, which comes from the camera's
@@ -400,7 +403,7 @@ every 2 seconds and plays at 30 frames per second:
 mapillary_tools video_process MY_TIMELAPSE.mp4 \
     --geotag_source "gpx" \
     --geotag_source_path MY_EXTERNAL_GPS.gpx \
-    --video_start_time 2025_03_14_07_00_30_000 \
+    --video_start_time 2025-03-14T08:00:30+01:00 \
     --video_duration_ratio 60
 ```
 

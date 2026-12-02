@@ -736,7 +736,7 @@ class GPXVideoExtractor(BaseVideoExtractor):
             else:
                 # Placed by --video_start_time, as the video has no GPS clock
                 advice += (
-                    f". If it was, check --video_start_time (in UTC) and the time zone of "
+                    f". If it was, check --video_start_time (and its UTC offset) and the time zone of "
                     f"the {self.file_format} timestamps"
                 )
             if offset_time:

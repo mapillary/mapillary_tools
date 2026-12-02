@@ -52,6 +52,96 @@ from .serializer.description import build_capture_time, parse_capture_time
 LOG = logging.getLogger(__name__)
 
 
+# ISO 8601 date and time, with a "T" or a space between them, optional seconds
+# and fraction of any length, and a UTC offset ("Z", "+hh", "+hhmm" or
+# "+hh:mm"), parsed the same way on every Python version: before 3.11,
+# datetime.fromisoformat() accepts neither "Z" nor fractions of other than 3
+# or 6 digits
+_ISO_8601_TIME = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})[T ]"
+    r"(?P<hour>\d{2}):(?P<minute>\d{2})"
+    r"(?::(?P<second>\d{2})(?:[.,](?P<fraction>\d+))?)?"
+    r"(?P<offset>Z|[+-]\d{2}(?::?\d{2})?)?",
+    re.IGNORECASE,
+)
+
+
+def _parse_video_start_time(value: str) -> datetime.datetime:
+    """
+    Parse a --video_start_time value into a UTC datetime. It is either ISO 8601
+    with a UTC offset, which lets cameras whose clock has no time zone (such as
+    GoPro MAX, which records local time) be corrected, or the legacy
+    YYYY_MM_DD_HH_MM_SS_sss, which is in UTC.
+
+    >>> _parse_video_start_time("2020-12-28T13:36:36.508+01:00").isoformat()
+    '2020-12-28T12:36:36.508000+00:00'
+    >>> _parse_video_start_time("2026-04-06T14:36:07.88+02:00").isoformat()
+    '2026-04-06T12:36:07.880000+00:00'
+    >>> _parse_video_start_time("2020-12-28T13:36:36.5Z").isoformat()
+    '2020-12-28T13:36:36.500000+00:00'
+    >>> _parse_video_start_time("2020_12_28_12_36_36_508").isoformat()
+    '2020-12-28T12:36:36.508000+00:00'
+
+    A time without a UTC offset is refused: it would mean another time on
+    another computer.
+
+    >>> _parse_video_start_time("2020-12-28T13:36:36.508")
+    Traceback (most recent call last):
+        ...
+    ValueError: The video start time 2020-12-28T13:36:36.508 has no UTC offset. Add the offset of the clock that it was read from, such as 2020-12-28T13:36:36.508+01:00 for a camera set to Central European Time, or 2020-12-28T13:36:36.508Z only if that clock is set to UTC
+    """
+    try:
+        return parse_capture_time(value)
+    except ValueError:
+        pass
+
+    match = _ISO_8601_TIME.fullmatch(value.strip())
+    if match is None:
+        raise ValueError(
+            f"Invalid video start time {value}: specify it in ISO 8601 with a UTC offset, "
+            "such as 2020-12-28T13:36:36.508+01:00, or as YYYY_MM_DD_HH_MM_SS_sss in UTC"
+        )
+
+    offset = match["offset"]
+    if offset is None:
+        naive = value.strip()
+        raise ValueError(
+            f"The video start time {naive} has no UTC offset. Add the offset of the clock "
+            f"that it was read from, such as {naive}+01:00 for a camera set to Central "
+            f"European Time, or {naive}Z only if that clock is set to UTC"
+        )
+
+    if offset.upper() == "Z":
+        tz = datetime.timezone.utc
+    else:
+        digits = offset[1:].replace(":", "")
+        hours, minutes = int(digits[:2]), int(digits[2:] or 0)
+        if 23 < hours or 59 < minutes:
+            raise ValueError(
+                f"Invalid UTC offset {offset} in the video start time {value}"
+            )
+        delta = datetime.timedelta(hours=hours, minutes=minutes)
+        tz = datetime.timezone(-delta if offset[0] == "-" else delta)
+
+    # Fractions beyond microseconds are cut, as datetime keeps no more
+    fraction = (match["fraction"] or "")[:6].ljust(6, "0")
+    try:
+        dt = datetime.datetime(
+            int(match["year"]),
+            int(match["month"]),
+            int(match["day"]),
+            int(match["hour"]),
+            int(match["minute"]),
+            int(match["second"] or 0),
+            int(fraction),
+            tzinfo=tz,
+        )
+        # At the ends of the datetime range, UTC may be out of it
+        return dt.astimezone(datetime.timezone.utc)
+    except (ValueError, OverflowError) as ex:
+        raise ValueError(f"Invalid video start time {value}: {ex}") from ex
+
+
 def _normalize_path(
     video_import_path: Path, skip_subfolders: bool
 ) -> tuple[Path, list[Path]]:
@@ -265,7 +355,7 @@ def sample_video(
     video_start_time_dt: datetime.datetime | None = None
     if video_start_time is not None:
         try:
-            video_start_time_dt = parse_capture_time(video_start_time)
+            video_start_time_dt = _parse_video_start_time(video_start_time)
         except ValueError as ex:
             raise exceptions.MapillaryBadParameterError(str(ex))
 
