@@ -199,7 +199,14 @@ def test_video_process_by_interval_with_the_default_geotag_sources(
     pytest_skip_if_not_ffmpeg_installed()
 
     video_path = setup_data.join("gopro_data").join("max-360mode.mp4")
-    interval = ["--video_sample_interval=2", "--video_sample_distance=-1"]
+    # Every sample, however close to the one before: one of the six is within
+    # the default duplicate distance (3 m) of the one before it
+    no_duplicates = ["--duplicate_distance=0"]
+    interval = [
+        "--video_sample_interval=2",
+        "--video_sample_distance=-1",
+        *no_duplicates,
+    ]
 
     with tempfile.TemporaryDirectory() as dir:
         descs = run_video_process_for_descs([*interval, str(video_path), dir])
@@ -208,7 +215,7 @@ def test_video_process_by_interval_with_the_default_geotag_sources(
         assert all("error" not in desc for desc in descs), descs
 
         # sample_video and process, as video_process runs them
-        process_descs = run_process_for_descs([str(sample_dir)])
+        process_descs = run_process_for_descs([*no_duplicates, str(sample_dir)])
         assert_same_image_descs(process_descs, descs)
 
     with tempfile.TemporaryDirectory() as dir:
