@@ -331,7 +331,7 @@ How a track is lined up with a video:
 - A video with GPS of its own is synced to the track by its GPS clock, and in `process` the track is cut to the
   video.
 - A video without a GPS clock of its own is assumed to start with the track, in `process` and in every kind of
-  sampling, unless `video_process` is given its start time with `--video_start_time` (in UTC). Its creation time,
+  sampling, unless `video_process` is given its start time with `--video_start_time`. Its creation time,
   which comes from the camera's clock, is never used to place a track.
 - When such a track lasts more than a minute longer or shorter than the video (and a longer one more than 1.5
   times as long), a `MapillaryGPXAlignmentWarning` says so: trim the track to the video, or sample the video
@@ -455,7 +455,7 @@ By default it takes one frame every 3 m along the GPS track of the video (distan
 | ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
 | `--video_sample_distance METERS`    | 3       | Distance between frames. `-1` turns distance sampling off.                                        |
 | `--video_sample_interval SECONDS`   |         | Time between frames, with `--video_sample_distance -1`.                                           |
-| `--video_start_time TIME`           |         | Start time of the videos, in UTC, as `YYYY_MM_DD_HH_MM_SS_sss`, for videos without a GPS clock. Sets the capture times of the frames; in `video_process`, also places the video on a GPX track. |
+| `--video_start_time TIME`           |         | Start time of the videos without a GPS clock, in ISO 8601 with a UTC offset (`2025-03-14T08:00:30+01:00`, or `2025-03-14T07:00:30Z` in UTC), or in UTC as `YYYY_MM_DD_HH_MM_SS_sss`. Sets the capture times of the frames; in `video_process`, also places the video on a GPX track. |
 | `--video_duration_ratio RATIO`      | 1       | Seconds of capture per second of video, for a timelapse without a GPS clock.                      |
 | `--skip_subfolders`                 |         | Read only the top level of `VIDEO_IMPORT_PATH`.                                                   |
 | `--rerun`                           |         | Delete the frames of earlier runs and sample again.                                               |
@@ -472,6 +472,9 @@ Gotchas:
   command fails at the end, unless `--skip_sample_errors` is given.
 - `--video_start_time` applies to every video in the command. To place several videos on one GPX track, run the
   command once for each video.
+- An ISO 8601 `--video_start_time` needs a UTC offset: a time without one is refused. For a camera whose clock
+  has no time zone and records local time, such as GoPro MAX, give the offset of that clock, such as `+01:00` for
+  Central European Time; `Z` only if the clock is set to UTC.
 
 ## video_process
 
@@ -490,7 +493,7 @@ mapillary_tools video_process VIDEO_DIR MY_FRAMES --video_sample_distance 5
 # A video without GPS, along a GPX track, starting at a known time
 mapillary_tools video_process MY_VIDEO.mp4 \
     --geotag_source gpx --geotag_source_path track.gpx \
-    --video_start_time 2025_03_14_07_00_30_000
+    --video_start_time 2025-03-14T08:00:30+01:00
 ```
 
 Gotchas:

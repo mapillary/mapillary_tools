@@ -423,7 +423,7 @@ class TestVideoWithoutGPSClock:
         # The start time placed the track, not a clock of the video
         assert message.endswith(
             ". Make sure that this GPX file was recorded at the same time as the "
-            "video. If it was, check --video_start_time (in UTC) and the time zone "
+            "video. If it was, check --video_start_time (and its UTC offset) and the time zone "
             "of the GPX timestamps"
         )
 
@@ -435,7 +435,7 @@ class TestVideoWithoutGPSClock:
                 tmp_path, video_path, A_UNIX_TIME, 30, start_time=A_UNIX_TIME + 7200
             )
         assert str(info.value).endswith(
-            ". If it was, check --video_start_time (in UTC) and the time zone "
+            ". If it was, check --video_start_time (and its UTC offset) and the time zone "
             "of the GPX timestamps"
         )
 

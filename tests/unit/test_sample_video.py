@@ -145,6 +145,108 @@ def test_sample_video_with_start_time(tmpdir: py.path.local, setup_mock):
     _validate_interval([Path(s) for s in samples], video_start_time)
 
 
+@pytest.mark.parametrize(
+    "start_time",
+    [
+        "2020-08-10T16:37:05.023+02:00",
+        "2020-08-10T14:37:05.023Z",
+        "2020-08-10T09:37:05.023-0500",
+        "2020-08-10 14:37:05.023+00",
+    ],
+)
+def test_sample_video_with_an_iso_8601_start_time(
+    tmpdir: py.path.local, setup_mock, start_time: str
+):
+    root = _PWD.joinpath("data/mock_sample_video")
+    sample_dir = tmpdir.mkdir("sampled_video_frames")
+    sample_video.sample_video(
+        root.joinpath("videos"),
+        Path(sample_dir),
+        video_start_time=start_time,
+        video_sample_distance=-1,
+        video_sample_interval=2,
+        rerun=True,
+    )
+    samples = sample_dir.join("hello.mp4").listdir()
+    # The same instant as 2020_08_10_14_37_05_023 in UTC
+    _validate_interval(
+        [Path(s) for s in samples],
+        datetime.datetime(2020, 8, 10, 14, 37, 5, 23000, tzinfo=datetime.timezone.utc),
+    )
+
+
+def test_sample_video_refuses_a_start_time_without_an_offset(
+    tmpdir: py.path.local, setup_mock
+):
+    root = _PWD.joinpath("data/mock_sample_video")
+    sample_dir = tmpdir.mkdir("sampled_video_frames")
+    with pytest.raises(exceptions.MapillaryBadParameterError, match="no UTC offset"):
+        sample_video.sample_video(
+            root.joinpath("videos"),
+            Path(sample_dir),
+            video_start_time="2020-08-10T16:37:05.023",
+            video_sample_distance=-1,
+            video_sample_interval=2,
+            rerun=True,
+        )
+    assert not sample_dir.listdir()
+
+
+class TestParseVideoStartTime:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            # The legacy format, in UTC
+            ("2020_12_28_12_36_36_508", (2020, 12, 28, 12, 36, 36, 508000)),
+            ("2020-12-28T13:36:36.508+01:00", (2020, 12, 28, 12, 36, 36, 508000)),
+            ("2020-12-28T12:36:36.508Z", (2020, 12, 28, 12, 36, 36, 508000)),
+            ("2020-12-28t12:36:36.508z", (2020, 12, 28, 12, 36, 36, 508000)),
+            # Fractions of 1, 2 and 9 digits, which datetime.fromisoformat()
+            # refuses before Python 3.11
+            ("2020-12-28T13:36:36.5Z", (2020, 12, 28, 13, 36, 36, 500000)),
+            ("2026-04-06T14:36:07.88+02:00", (2026, 4, 6, 12, 36, 7, 880000)),
+            ("2026-04-06T14:36:07.123456789+02:00", (2026, 4, 6, 12, 36, 7, 123456)),
+            ("2026-04-06T14:36:07,5+02:00", (2026, 4, 6, 12, 36, 7, 500000)),
+            # Offsets without minutes or colon, negative, and across midnight
+            ("2026-04-06T14:36:07+02", (2026, 4, 6, 12, 36, 7, 0)),
+            ("2026-04-06T14:36:07-0530", (2026, 4, 6, 20, 6, 7, 0)),
+            ("2026-01-01T00:30:00+01:00", (2025, 12, 31, 23, 30, 0, 0)),
+            # Without seconds
+            ("2026-04-06T14:36+02:00", (2026, 4, 6, 12, 36, 0, 0)),
+        ],
+    )
+    def test_parse(self, value: str, expected: tuple[int, ...]):
+        assert sample_video._parse_video_start_time(value) == datetime.datetime(
+            *expected, tzinfo=datetime.timezone.utc
+        )
+
+    @pytest.mark.parametrize(
+        "value", ["2020-12-28T13:36:36.508", "2020-12-28 13:36:36", "2020-12-28T13:36"]
+    )
+    def test_refuses_a_time_without_an_offset(self, value: str):
+        with pytest.raises(ValueError, match="no UTC offset") as ex:
+            sample_video._parse_video_start_time(value)
+        # Asks for the offset of the clock, not just "Z"
+        assert "offset of the clock" in str(ex.value)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "not-a-timestamp",
+            "2020-12-28",
+            "2020-12-28T13:36:36.508+01:00 extra",
+            "2020-02-30T13:36:36Z",
+            "2020-12-28T24:00:00Z",
+            "2020-12-28T13:36:36+24:00",
+            "2020-12-28T13:36:36+05:60",
+            "2020-12-28T13:36:36+1",
+        ],
+    )
+    def test_refuses_an_invalid_time(self, value: str):
+        with pytest.raises(ValueError, match="Invalid"):
+            sample_video._parse_video_start_time(value)
+
+
 def test_sample_the_video_stream_with_the_highest_resolution(
     tmpdir: py.path.local, setup_mock
 ):
