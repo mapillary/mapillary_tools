@@ -633,27 +633,95 @@ def test_clock_not_set_by_a_clip_whose_first_fix_came_late(
     assert _extract(video_path) == _expected_untimed(times, START)
 
 
+CLOCK_SET_BACK = 3600 + 20
+
+
 @pytest.mark.parametrize(
-    "lines",
+    "name, lines, reason",
     [
         # No clip with GPS time to set the camera's clock by
-        [*(_untimed_row(t, UNTIMED_CLIP) for t in range(START, START + 60, 2))],
+        (
+            UNTIMED_CLIP,
+            [*(_untimed_row(t, UNTIMED_CLIP) for t in range(START, START + 60, 2))],
+            "within 3 days",
+        ),
+        # The camera's clock was reset to the start of 2021: the clips with
+        # GPS time are years away by that clock
+        (
+            "NO20210101-000200-000123F.MP4",
+            [
+                *_timed_session(START - 3600, 4),
+                "$V02",
+                *(
+                    _untimed_row(t, "NO20210101-000200-000123F.MP4")
+                    for t in range(START, START + 60, 2)
+                ),
+            ],
+            "within 3 days",
+        ),
+        # The camera's clock was set back an hour before the clip: the clips
+        # with GPS time before it and after it disagree
+        (
+            _camera_name(START, 123, CLOCK_SET_BACK),
+            [
+                *_timed_session(START - 7200, 6),
+                "$V02",
+                *(
+                    _untimed_row(t, _camera_name(START, 123, CLOCK_SET_BACK))
+                    for t in range(START, START + 60, 2)
+                ),
+                *_timed_session(START + 3600, 3, ahead=CLOCK_SET_BACK),
+            ],
+            "clock changed",
+        ),
+        # The same, with all the clips with GPS time before the clip: the ones
+        # that would set the clock disagree
+        (
+            _camera_name(START, 123, CLOCK_SET_BACK),
+            [
+                *_timed_session(START - 7200, 4),
+                *_timed_session(START - 1800, 3, ahead=CLOCK_SET_BACK),
+                "$V02",
+                *(
+                    _untimed_row(t, _camera_name(START, 123, CLOCK_SET_BACK))
+                    for t in range(START, START + 60, 2)
+                ),
+            ],
+            "clock changed",
+        ),
+        # A name without the time of the camera's clock
+        (
+            "clip.MP4",
+            [
+                *_timed_session(START - 3600, 4),
+                "$V02",
+                *(_untimed_row(t, "clip.MP4") for t in range(START, START + 60, 2)),
+            ],
+            "no time of the camera's clock",
+        ),
         # Rows that span much more than the clip
-        [
-            *_timed_session(START - 3600, 4),
-            "$V02",
-            *(_untimed_row(t, UNTIMED_CLIP) for t in range(START, START + 120, 2)),
-        ],
+        (
+            UNTIMED_CLIP,
+            [
+                *_timed_session(START - 3600, 4),
+                "$V02",
+                *(_untimed_row(t, UNTIMED_CLIP) for t in range(START, START + 120, 2)),
+            ],
+            "rows span",
+        ),
     ],
 )
-def test_clip_without_gps_time_not_placed(tmp_path: Path, caplog, lines: list[str]):
-    video_path = _clip(tmp_path, name=UNTIMED_CLIP)
+def test_clip_without_gps_time_not_placed(
+    tmp_path: Path, caplog, name: str, lines: list[str], reason: str
+):
+    video_path = _clip(tmp_path, name=name)
     _write(tmp_path, ["$V02", *lines], header=False)
 
     with caplog.at_level(logging.WARNING, logger=seventymai_log_parser.LOG.name):
         with pytest.raises(exceptions.MapillaryVideoGPSNotFoundError):
             NativeVideoExtractor(video_path).extract()
     assert "Ignoring the GPS log of" in caplog.text
+    assert reason in caplog.text
 
 
 def test_log_read_once_for_all_its_clips(tmp_path: Path):

@@ -52,8 +52,13 @@ that started nearest to them by that clock, as it drifts seconds a day: the cloc
 is the time in the name of such a clip less the time of its first fix. Rows are
 placed in the clip as the camera writes them, every second or two (as in those
 clips), with a fix or not, from the start of the clip. Unless it is the first clip
-after "$V02" and its rows span much less than it: then they run up to its end. If
-no clip in the logs has GPS time, the log is not used.
+after "$V02" and its rows span much less than it: then they run up to its end.
+Only clips with GPS time within 3 days of the clip by the camera's clock set it,
+and only if they agree within a minute, the nearest before and after it included.
+So a clip whose clock was reset, or changed (as for summer time) between it and
+those clips, is not placed, nor one without such clips: the log is not used. A
+change with the clips with GPS time all on one side of it is not noticed: the
+clips on the other side are off by the change.
 
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
@@ -138,6 +143,16 @@ _MAX_DRIFT_HOURS = 0.5
 # every second or so, which needs that many rows of each
 _CLOCK_SAMPLES = 5
 _MIN_PERIOD_ROWS = 5
+
+# The camera's clock drifts seconds a day (up to about 5 on the cameras seen), and
+# may be reset (to the start of 2021) or changed (as for summer time). So only the
+# clips with GPS time that started at most 3 days before or after the clip by
+# that clock set it, which keeps the drift to about 15 seconds (on a log with
+# sessions without GPS time, the 5th nearest is at most 11 hours away), and only
+# if they agree within a minute: those that set it, and the nearest before and
+# after the clip
+_MAX_CLOCK_SAMPLE_SECONDS = 3 * 86400
+_MAX_CLOCK_SPREAD_SECONDS = 60.0
 
 # The time of the camera's clock at the start of a clip, in its file name
 # (NO20240601-121500-000123F.MP4)
@@ -322,15 +337,18 @@ def _untimed_points(
     if duration is None:
         return None
 
-    clock = _camera_clock(key, logs)
     camera_time = _camera_time(key)
-    if clock is None or camera_time is None:
+    try:
+        if camera_time is None:
+            raise _ClockUnknown("its name has no time of the camera's clock")
+        clock_ahead, period = _camera_clock(camera_time, logs)
+    except _ClockUnknown as ex:
         LOG.warning(
-            "Ignoring the GPS log of %s: its rows have positions but no GPS time, and no clip in the log has the GPS time to set the camera's clock by",
+            "Ignoring the GPS log of %s: its rows have positions but no GPS time, and %s",
             video_path.name,
+            ex,
         )
         return None
-    clock_ahead, period = clock
     LOG.debug(
         "Timing the GPS log of %s by the camera's clock, %.0f seconds ahead of UTC, and a row every %.2f seconds",
         video_path.name,
@@ -380,52 +398,85 @@ def _untimed_points(
     return points
 
 
-def _camera_clock(
-    key: str, logs: T.Sequence[tuple[Path, _LogIndex]]
-) -> tuple[float, float] | None:
-    """
-    How many seconds the camera's clock is ahead of UTC near the start of the
-    clip, and the seconds between the rows that the camera writes, from the
-    clips with GPS time in the logs that started nearest to it by that clock:
-    clips that continue a recording, and whose rows are all fixes (see
-    _row_period), so that their first fix is their start. None if no clip in
-    the logs tells
-    """
-    camera_time = _camera_time(key)
-    if camera_time is None:
-        return None
+class _ClockUnknown(Exception):
+    """Why the camera's clock can't be set for a clip without GPS time"""
 
+
+def _camera_clock(
+    camera_time: float, logs: T.Sequence[tuple[Path, _LogIndex]]
+) -> tuple[float, float]:
+    """
+    How many seconds the camera's clock is ahead of UTC at the time of the clip
+    by that clock, and the seconds between the rows that the camera writes, from
+    the clips with GPS time in the logs that started nearest to it by that clock:
+    clips that continue a recording, and whose rows are all fixes (see
+    _row_period), so that their first fix is their start. Raises _ClockUnknown
+    if no such clip is near enough, or they disagree (see
+    _MAX_CLOCK_SAMPLE_SECONDS)
+    """
     indices = [index for _, index in logs]
-    samples = sorted(
+    candidates = sorted(
         (
-            (abs(sample_time - camera_time), ahead, other, log_path, index)
+            (abs(sample_time - camera_time), sample_time, ahead, other, log_path)
             for log_path, index in logs
             for sample_time, ahead, other in index.clock_samples
+            if abs(sample_time - camera_time) <= _MAX_CLOCK_SAMPLE_SECONDS
         ),
-        key=lambda sample: sample[0],
+        key=lambda candidate: candidate[0],
     )
 
-    aheads: list[float] = []
-    periods: list[float] = []
-    for _, ahead, other, log_path, index in samples:
+    used: list[tuple[float, float]] = []
+    # How far ahead the clock is by the nearest clip before the clip, and after
+    before: float | None = None
+    after: float | None = None
+    for _, sample_time, ahead, other, log_path in candidates:
+        if len(used) == _CLOCK_SAMPLES and before is not None and after is not None:
+            break
         shift = _clock_shift(other, indices)
         if shift is None:
             continue
-        try:
-            other_rows, _ = _read_clip_rows(log_path, index, other)
-        except OSError:
-            continue
-        period = _row_period(other_rows)
+        period = _sample_period(log_path, other)
         if period is None:
             continue
-        aheads.append(ahead - shift)
-        periods.append(period)
-        if len(aheads) == _CLOCK_SAMPLES:
-            break
+        ahead -= shift
+        if len(used) < _CLOCK_SAMPLES:
+            used.append((ahead, period))
+        if before is None and sample_time <= camera_time:
+            before = ahead
+        if after is None and camera_time <= sample_time:
+            after = ahead
 
-    if not aheads:
+    if not used:
+        raise _ClockUnknown(
+            f"no clip in the logs has the GPS time to set the camera's clock by, within {_MAX_CLOCK_SAMPLE_SECONDS // 86400} days of it by that clock"
+        )
+
+    aheads = [ahead for ahead, _ in used]
+    around = [*aheads, *(ahead for ahead in (before, after) if ahead is not None)]
+    if _MAX_CLOCK_SPREAD_SECONDS < max(around) - min(around):
+        raise _ClockUnknown(
+            f"the camera's clock changed near it: the clips with GPS time around it have it from {min(around):.0f} to {max(around):.0f} seconds ahead of UTC"
+        )
+
+    return statistics.median(aheads), statistics.median(period for _, period in used)
+
+
+def _sample_period(log_path: Path, key: str) -> float | None:
+    """The seconds between the rows of a clip in the log (see _row_period)"""
+    try:
+        stat = log_path.stat()
+        return _cached_sample_period(log_path, stat.st_size, stat.st_mtime_ns, key)
+    except OSError:
         return None
-    return statistics.median(aheads), statistics.median(periods)
+
+
+@functools.lru_cache(maxsize=8192)
+def _cached_sample_period(
+    log_path: Path, size: int, mtime_ns: int, key: str
+) -> float | None:
+    index = _index_log(log_path, size, mtime_ns)
+    rows, _ = _read_clip_rows(log_path, index, key)
+    return _row_period(rows)
 
 
 def _row_period(rows: list[_Row]) -> float | None:
