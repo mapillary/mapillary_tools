@@ -265,6 +265,9 @@ Gotchas:
   clips, which have the time of the camera's clock, tell which, if that clock is set to local time. A clip whose
   log can't be told fails with a warning, as do the clips of a clock set to UTC with a log 8 hours behind, except
   from about 60°E to 180°E: there they are taken as a log in UTC in a zone at UTC+8, and get times 8 hours early.
+- Some 70mai cameras log whole sessions without GPS time. The clips of such a session are timed by the camera's
+  clock in their names, set by the clips with GPS time in the same logs, so they are placed to within a few
+  seconds. If the logs have no clip with GPS time, they fail with a warning.
 
 ### --video_geotag_source
 

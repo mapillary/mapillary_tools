@@ -45,6 +45,16 @@ of another camera, such as the rear one (...000123B.MP4), is recorded with the f
 clip of the same name but for the letter of its camera, so it takes the rows of
 that clip if the logs name no clip of its own.
 
+Some cameras log whole sessions without the time of the GPS: their rows have a
+position, but a placeholder time (-28801). The clips of such a session are timed by
+the camera's clock in their names, as set by the clips with GPS time in the logs
+that started nearest to them by that clock, as it drifts seconds a day: the clock
+is the time in the name of such a clip less the time of its first fix. Rows are
+placed in the clip as the camera writes them, every second or two (as in those
+clips), with a fix or not, from the start of the clip. Unless it is the first clip
+after "$V02" and its rows span much less than it: then they run up to its end. If
+no clip in the logs has GPS time, the log is not used.
+
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
 row of the clip within about a second of its start, and the last within a few
@@ -68,6 +78,7 @@ import logging
 import math
 import os
 import re
+import statistics
 import typing as T
 from pathlib import Path
 
@@ -122,6 +133,12 @@ _MAX_ZONE_HOURS = 14.0
 # behind in a zone at UTC+0, give or take the drift of the clock
 _MAX_DRIFT_HOURS = 0.5
 
+# A clip without GPS time is timed by the camera's clock as set by this many clips
+# with GPS time nearest to it (see _camera_clock), and by the rows they write
+# every second or so, which needs that many rows of each
+_CLOCK_SAMPLES = 5
+_MIN_PERIOD_ROWS = 5
+
 # The time of the camera's clock at the start of a clip, in its file name
 # (NO20240601-121500-000123F.MP4)
 _CLIP_CLOCK_PATTERN = re.compile(r"[a-z]*(\d{8}-\d{6})(?!\d)")
@@ -134,6 +151,9 @@ _CAMERA_LETTER_PATTERN = re.compile(r"([a-z]*\d{8}-\d{6}-\d+)[a-z]")
 class _Row(T.NamedTuple):
     # (Unix time, latitude, longitude), or None if the row is not a valid fix
     fix: tuple[int, float, float] | None
+    # (latitude, longitude) of a row with a valid position, with or without a
+    # time (see _untimed_points)
+    position: tuple[float, float] | None = None
 
 
 class _LogIndex(T.NamedTuple):
@@ -146,6 +166,10 @@ class _LogIndex(T.NamedTuple):
     # The clips by their name without the letter of their camera (see
     # _front_clip_key)
     clips_by_name: dict[str, list[str]]
+    # (time of the camera's clock in its name, that time minus the time of its
+    # first fix in the log, name) of the clips that continue a recording (see
+    # _camera_clock)
+    clock_samples: list[tuple[float, float, str]]
 
 
 def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
@@ -206,6 +230,8 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
 
     fix_indices = [idx for idx, row in enumerate(rows) if row.fix is not None]
     if not fix_indices:
+        if any(row.position is not None for row in rows):
+            return _untimed_points(video_path, key, rows, first_logged, logs)
         LOG.debug("No fixes of %s in the GPS logs %s", video_path.name, log_paths)
         return None
 
@@ -279,6 +305,144 @@ def extract_points(video_path: Path) -> list[telemetry.GPSPoint] | None:
         # the upload starts at time 0
         if start_time <= t
     ]
+
+
+def _untimed_points(
+    video_path: Path,
+    key: str,
+    rows: list[_Row],
+    first_logged: bool | None,
+    logs: T.Sequence[tuple[Path, _LogIndex]],
+) -> list[telemetry.GPSPoint] | None:
+    """
+    The points of a clip whose rows have positions but no GPS time, as some
+    cameras log whole sessions without it (see _camera_clock)
+    """
+    duration = _read_duration(video_path)
+    if duration is None:
+        return None
+
+    clock = _camera_clock(key, logs)
+    camera_time = _camera_time(key)
+    if clock is None or camera_time is None:
+        LOG.warning(
+            "Ignoring the GPS log of %s: its rows have positions but no GPS time, and no clip in the log has the GPS time to set the camera's clock by",
+            video_path.name,
+        )
+        return None
+    clock_ahead, period = clock
+    LOG.debug(
+        "Timing the GPS log of %s by the camera's clock, %.0f seconds ahead of UTC, and a row every %.2f seconds",
+        video_path.name,
+        clock_ahead,
+        period,
+    )
+
+    span = (len(rows) - 1) * period
+    if duration + _MAX_EXCESS_SECONDS < span:
+        LOG.warning(
+            "Ignoring the GPS log of %s: its rows span %.0f seconds, more than the %.1f seconds of the video",
+            video_path.name,
+            span,
+            duration,
+        )
+        return None
+
+    # The first row of the clip is its start, as the camera writes a row every
+    # period from then, with a fix or not. Unless the clip is the first that the
+    # camera logged after it started logging, and its rows span much less than
+    # the clip: then it started logging after it started recording it
+    if first_logged and _MAX_MISSING_SECONDS < duration - span:
+        first_row_time = duration - span
+    else:
+        first_row_time = 0.0
+
+    # The camera's clock at the start of the clip, as UTC
+    start_epoch = camera_time - clock_ahead
+    points = []
+    for idx, row in enumerate(rows):
+        if row.position is None:
+            continue
+        t = first_row_time + idx * period
+        points.append(
+            telemetry.GPSPoint(
+                time=t,
+                lat=row.position[0],
+                lon=row.position[1],
+                alt=None,
+                angle=None,
+                epoch_time=start_epoch + t,
+                fix=None,
+                precision=None,
+                ground_speed=None,
+            )
+        )
+    return points
+
+
+def _camera_clock(
+    key: str, logs: T.Sequence[tuple[Path, _LogIndex]]
+) -> tuple[float, float] | None:
+    """
+    How many seconds the camera's clock is ahead of UTC near the start of the
+    clip, and the seconds between the rows that the camera writes, from the
+    clips with GPS time in the logs that started nearest to it by that clock:
+    clips that continue a recording, and whose rows are all fixes (see
+    _row_period), so that their first fix is their start. None if no clip in
+    the logs tells
+    """
+    camera_time = _camera_time(key)
+    if camera_time is None:
+        return None
+
+    indices = [index for _, index in logs]
+    samples = sorted(
+        (
+            (abs(sample_time - camera_time), ahead, other, log_path, index)
+            for log_path, index in logs
+            for sample_time, ahead, other in index.clock_samples
+        ),
+        key=lambda sample: sample[0],
+    )
+
+    aheads: list[float] = []
+    periods: list[float] = []
+    for _, ahead, other, log_path, index in samples:
+        shift = _clock_shift(other, indices)
+        if shift is None:
+            continue
+        try:
+            other_rows, _ = _read_clip_rows(log_path, index, other)
+        except OSError:
+            continue
+        period = _row_period(other_rows)
+        if period is None:
+            continue
+        aheads.append(ahead - shift)
+        periods.append(period)
+        if len(aheads) == _CLOCK_SAMPLES:
+            break
+
+    if not aheads:
+        return None
+    return statistics.median(aheads), statistics.median(periods)
+
+
+def _row_period(rows: list[_Row]) -> float | None:
+    """
+    The seconds between the rows of a clip whose rows are all fixes, or None if
+    they are not, or too few
+
+    >>> rows = [_Row(fix=(t, 1.0, 1.0)) for t in (0, 1, 3, 4, 6, 7, 9)]
+    >>> _row_period(rows)
+    1.5
+    """
+    times = [row.fix[0] for row in rows if row.fix is not None]
+    if len(times) < _MIN_PERIOD_ROWS or len(times) != len(rows):
+        return None
+    if times[-1] <= times[0]:
+        return None
+    return (times[-1] - times[0]) / (len(rows) - 1)
 
 
 @functools.lru_cache(maxsize=64)
@@ -366,10 +530,16 @@ def _index_log(log_path: Path, size: int, mtime_ns: int) -> _LogIndex:
             runs.setdefault(run_key, []).append((run_start, offset, run_where))
 
     clock_shifts: dict[str, int] = {}
+    clock_samples: list[tuple[float, float, str]] = []
     for key, (unix_time, lon) in first_fixes.items():
         shift = _clock_shift_of_clip(key, unix_time, lon)
         if shift is not None:
             clock_shifts[key] = shift
+        # The first fix of a clip that continues a recording is its start, give
+        # or take a second, if all its rows are fixes (see _camera_clock)
+        camera_time = _camera_time(key)
+        if camera_time is not None and runs[key][0][2] == _AFTER_CLIP:
+            clock_samples.append((camera_time, camera_time - unix_time, key))
 
     clips_by_name: dict[str, list[str]] = {}
     for key in runs:
@@ -377,7 +547,12 @@ def _index_log(log_path: Path, size: int, mtime_ns: int) -> _LogIndex:
         if unlettered is not None:
             clips_by_name.setdefault(unlettered, []).append(key)
 
-    return _LogIndex(runs=runs, clock_shifts=clock_shifts, clips_by_name=clips_by_name)
+    return _LogIndex(
+        runs=runs,
+        clock_shifts=clock_shifts,
+        clock_samples=clock_samples,
+        clips_by_name=clips_by_name,
+    )
 
 
 def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
@@ -401,14 +576,9 @@ def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
     >>> _clock_shift_of_clip("no20240601-181500-000123f", 1717236900, 8.5) is None
     True
     """
-    match = _CLIP_CLOCK_PATTERN.match(key)
-    if match is None:
+    clock_time = _camera_time(key)
+    if clock_time is None:
         return None
-    try:
-        clock = datetime.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
-    except ValueError:
-        return None
-    clock_time = clock.replace(tzinfo=datetime.timezone.utc).timestamp()
 
     solar_zone_hours = lon / 15
     for shift in _CLOCK_SHIFTS:
@@ -434,6 +604,7 @@ def _front_clip_key(key: str, indices: T.Sequence[_LogIndex]) -> str | None:
     >>> index = _LogIndex(
     ...     runs={"no20240601-121500-000123f": []},
     ...     clock_shifts={},
+    ...     clock_samples=[],
     ...     clips_by_name={"no20240601-121500-000123": ["no20240601-121500-000123f"]},
     ... )
     >>> _front_clip_key("no20240601-121500-000123b", [index])
@@ -465,6 +636,24 @@ def _clip_name_without_camera(key: str) -> str | None:
     """
     match = _CAMERA_LETTER_PATTERN.fullmatch(key)
     return None if match is None else match.group(1)
+
+
+def _camera_time(key: str) -> float | None:
+    """
+    The time of the camera's clock in the name of a clip, as if it were UTC, or
+    None if the name has none
+
+    >>> _camera_time("no20240601-121500-000123f")
+    1717244100.0
+    """
+    match = _CLIP_CLOCK_PATTERN.match(key)
+    if match is None:
+        return None
+    try:
+        clock = datetime.datetime.strptime(match.group(1), "%Y%m%d-%H%M%S")
+    except ValueError:
+        return None
+    return clock.replace(tzinfo=datetime.timezone.utc).timestamp()
 
 
 def _clock_shift(key: str, indices: T.Sequence[_LogIndex]) -> int | None:
@@ -512,13 +701,13 @@ def _parse_row(line: bytes) -> _Row | None:
     Parse a row of the log, or return None if it is malformed
 
     >>> _parse_row(b"1717236900,A,47.376900,8.541700,9000,1250,-81,9,40,NO20240601-121500-000123F.MP4,0,0,0")
-    _Row(fix=(1717236900, 47.3769, 8.5417))
+    _Row(fix=(1717236900, 47.3769, 8.5417), position=(47.3769, 8.5417))
     >>> _parse_row(b"1609430400,V,0.000000,0.000000,0,0,0.00,0.00,0.00,NO20240601-121500-000123F.mp4,0,0,0")
-    _Row(fix=None)
+    _Row(fix=None, position=None)
     >>> _parse_row(b"-28801,A,47.376900,8.541700,9000,1250,100,1,-18,NO20240601-121500-000123F.MP4,0,0,0")
-    _Row(fix=None)
+    _Row(fix=None, position=(47.3769, 8.5417))
     >>> _parse_row(b"1609430400,A,47.376900,8.541700,9000,1250,100,1,-18,NO20240601-121500-000123F.MP4,0,0,0")
-    _Row(fix=None)
+    _Row(fix=None, position=(47.3769, 8.5417))
     >>> _parse_row(b"1717236900,A,47.376900,8.5417") is None
     True
     """
@@ -535,15 +724,17 @@ def _parse_row(line: bytes) -> _Row | None:
 
     if (
         fields[1].strip().upper() != b"A"
-        or unix_time <= 0
-        or unix_time == _PLACEHOLDER_TIME
         or not (math.isfinite(lat) and math.isfinite(lon))
         or not (-90 <= lat <= 90 and -180 <= lon <= 180)
         or (lat == 0 and lon == 0)
     ):
         return _Row(fix=None)
 
-    return _Row(fix=(unix_time, lat, lon))
+    if unix_time <= 0 or unix_time == _PLACEHOLDER_TIME:
+        # A position without the time of the GPS
+        return _Row(fix=None, position=(lat, lon))
+
+    return _Row(fix=(unix_time, lat, lon), position=(lat, lon))
 
 
 def _read_duration(video_path: Path) -> float | None:
