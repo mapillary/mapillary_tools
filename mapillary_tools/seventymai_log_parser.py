@@ -21,13 +21,22 @@ fix. Others write none, or name no clip in them ("0").
 
 The Unix time is UTC on some cameras, and 8 hours behind UTC on others, whose
 firmware takes the UTC time of the GPS for the local time of China (UTC+8). The
-file name of a clip tells which: it is the time of the camera's clock at the start
-of the clip, in local time, so the difference from the time of its first fix is
-the time zone where it was recorded, once the log's time is UTC. Time zones are
-within about 3 hours of the solar time of their longitude, and the two clocks are
-8 hours apart, so at most one gives a zone that fits. A clip whose name fits
-neither, as when the camera's clock was not set, takes the clock that most of the
-other clips in the logs fit. If none fits, the log is not used.
+file name of a clip tells which, if the camera's clock is set to local time: it is
+the time of that clock at the start of the clip, so the difference from the time
+of its first fix is the time zone where it was recorded, once the log's time is
+UTC. Time zones are within about 3 hours of the solar time of their longitude, and
+the two clocks are 8 hours apart, so at most one gives a zone that fits. A clip
+whose name fits neither, as when the camera's clock was not set, takes the clock
+that most of the other clips in the logs fit. If none fits, the log is not used.
+
+A clock that is not set to local time can fit the wrong one. Set to the time of
+China, as the camera's placeholder times are (the start of 2021 in China), with a
+log in UTC, it reads as a log 8 hours behind in a zone at UTC+0, which fits from
+about 60°W to 60°E. So that reading is not counted: such a clip takes the clock of
+the other clips, if they tell. A log 8 hours behind in a zone at UTC+0 (the UK in
+winter, Iceland, West Africa) is not told by its own clip names either. A clock in
+UTC with a log 8 hours behind reads as a log in UTC in a zone at UTC+8, which can't
+be told from a log in UTC in China (UTC+8): it is taken as such, 8 hours early.
 
 The rows carry the GPS time of the fixes, not their time in the video. A camera
 that has a fix when a clip starts, as in the middle of a recording, writes the first
@@ -101,6 +110,10 @@ _CLOCK_SHIFTS = (0, 8 * 3600)
 _MAX_ZONE_FROM_SOLAR_HOURS = 4.0
 _MIN_ZONE_HOURS = -12.0
 _MAX_ZONE_HOURS = 14.0
+
+# A clock in the time of China (UTC+8) with a log in UTC reads as a log 8 hours
+# behind in a zone at UTC+0, give or take the drift of the clock
+_MAX_DRIFT_HOURS = 0.5
 
 # The time of the camera's clock at the start of a clip, in its file name
 # (NO20240601-121500-000123F.MP4)
@@ -334,7 +347,8 @@ def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
     to make it UTC, as the name of the clip tells: the shift that makes the time
     of the camera's clock in the name a time zone of the longitude. None if the
     name has no time, or no shift makes it one, as when the clock was not set to
-    the local time
+    the local time, or only 8 hours does, with a zone at UTC+0, as a clock in the
+    time of China does with a log in UTC
 
     The clip starts at 12:15 at 8.5°E: a log at 10:15 is UTC (zone UTC+2), and a
     log at 02:15 is 8 hours behind it
@@ -344,6 +358,8 @@ def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
     >>> _clock_shift_of_clip("no20240601-121500-000123f", 1717236900 - 8 * 3600, 8.5)
     28800
     >>> _clock_shift_of_clip("no20210101-000000-000123f", 1717236900, 8.5) is None
+    True
+    >>> _clock_shift_of_clip("no20240601-181500-000123f", 1717236900, 8.5) is None
     True
     """
     match = _CLIP_CLOCK_PATTERN.match(key)
@@ -359,6 +375,9 @@ def _clock_shift_of_clip(key: str, unix_time: int, lon: float) -> int | None:
     for shift in _CLOCK_SHIFTS:
         zone_hours = (clock_time - (unix_time + shift)) / 3600
         if not (_MIN_ZONE_HOURS <= zone_hours <= _MAX_ZONE_HOURS):
+            continue
+        if shift and abs(zone_hours) < _MAX_DRIFT_HOURS:
+            # As likely a clock in the time of China with a log in UTC
             continue
         # Across the date line, UTC+13 is 1 hour from the sun's UTC-11
         hours = abs((zone_hours - solar_zone_hours + 12) % 24 - 12)

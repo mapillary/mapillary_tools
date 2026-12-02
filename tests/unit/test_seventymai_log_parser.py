@@ -384,15 +384,21 @@ def test_clip_name_decides_over_the_other_clips(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "lat, lon, clips",
+    "lat, lon, behind, clips",
     [
         # San Francisco, with the camera's clock in the time of China (UTC+8):
         # 16 hours ahead of the log, which is UTC-8 a day later
-        (37.77, -122.42, ["NO20240601-181500-000123F.MP4"]),
+        (37.77, -122.42, EIGHT_HOURS, ["NO20240601-181500-000123F.MP4"]),
+        # Zurich, with the camera's clock in the time of China and a log in
+        # UTC: as a log 8 hours behind in a zone at UTC+0
+        (47.3769, 8.5417, 0, ["NO20240601-181500-000123F.MP4"]),
+        # London in winter (UTC+0), with a log 8 hours behind: the same
+        (51.51, -0.13, EIGHT_HOURS, ["NO20240601-101500-000123F.MP4"]),
         # Zurich: a clip without a clock, and clips that tell opposite clocks
         (
             47.3769,
             8.5417,
+            EIGHT_HOURS,
             [
                 "NO20210101-000512-000123F.MP4",
                 "NO20240601-121400-000122F.MP4",
@@ -402,7 +408,7 @@ def test_clip_name_decides_over_the_other_clips(tmp_path: Path):
     ],
 )
 def test_clock_not_told(
-    tmp_path: Path, caplog, lat: float, lon: float, clips: list[str]
+    tmp_path: Path, caplog, lat: float, lon: float, behind: int, clips: list[str]
 ):
     video_path = _clip(tmp_path, name=clips[0])
     times = {clips[0]: CLIP_TIMES}
@@ -410,7 +416,7 @@ def test_clock_not_told(
     _write(
         tmp_path,
         [
-            f"{t - EIGHT_HOURS},A,{lat:.6f},{lon:.6f},0,0,0,0,0,{clip},0,0,0"
+            f"{t - behind},A,{lat:.6f},{lon:.6f},0,0,0,0,0,{clip},0,0,0"
             for clip, clip_times in times.items()
             for t in clip_times
         ],
@@ -420,6 +426,27 @@ def test_clock_not_told(
         with pytest.raises(exceptions.MapillaryVideoGPSNotFoundError):
             NativeVideoExtractor(video_path).extract()
     assert "8 hours behind UTC" in caplog.text
+
+
+def test_clip_at_utc_0_takes_the_clock_of_the_other_clips(tmp_path: Path):
+    # Recorded at UTC+0 (as in the UK in winter), with a log 8 hours behind,
+    # which its name does not tell: the other clips in the log, at UTC+1 (as in
+    # summer), do
+    name = "NO20240601-101500-000123F.MP4"
+    video_path = _clip(tmp_path, name=name)
+    summer_clips = ["NO20240601-111400-000122F.MP4", "NO20240601-111600-000124F.MP4"]
+    _write(
+        tmp_path,
+        [
+            *_rows(CLIP_TIMES, name, behind=EIGHT_HOURS),
+            *[
+                _row(START + 60 * n, clip, behind=EIGHT_HOURS)
+                for n, clip in enumerate(summer_clips, 1)
+            ],
+        ],
+    )
+
+    assert _extract(video_path) == _expected(CLIP_TIMES, START)
 
 
 def test_log_read_once_for_all_its_clips(tmp_path: Path):

@@ -215,7 +215,7 @@ Repeat the option or separate sources with commas. The default is `native`, then
 
 | Source                          | Images                                                     | Videos                                                                         |
 | ------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `native`                        | EXIF                                                       | The GPS of the video: GoPro (GPMF), CAMM, BlackVue, and Novatek-based dashcams; for a 70mai dashcam, its GPS log (`GPSData*.txt`) in the folder of the video |
+| `native`                        | EXIF                                                       | The GPS of the video: GoPro (GPMF), CAMM, BlackVue, and Novatek-based dashcams; for a 70mai dashcam, its GPS log (`GPSData*.txt`) in the folder of the video (see below) |
 | `exif`                          | EXIF                                                       | Cannot read videos                                                             |
 | `exiftool_runtime` (`exiftool`) | Runs ExifTool on the image                                 | Runs ExifTool on the video                                                     |
 | `exiftool_xml`                  | Reads the output of `exiftool -X`, by default `%g.xml` beside the file | The same                                                           |
@@ -241,6 +241,10 @@ Gotchas:
   videos, and a source limited with `"filetypes": ["image"]` leaves the videos without one.
 - `gpx` and `nmea` for images need a single track file, given with `--geotag_source_path`. Without it, the
   command stops (exit code 2) when an image reaches the source.
+- The GPS log of a 70mai dashcam is in UTC on some cameras and 8 hours behind UTC on others. The names of the
+  clips, which have the time of the camera's clock, tell which, if that clock is set to local time. A clip whose
+  log can't be told fails with a warning. A clock set to UTC with a log 8 hours behind is taken as a log in UTC
+  in a zone at UTC+8, so the clips get times 8 hours early.
 
 ### --video_geotag_source
 
