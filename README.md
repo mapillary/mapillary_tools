@@ -217,10 +217,10 @@ mapillary_tools process MY_CAPTURE_DIR MY_VIDEO_DIR/*.mp4
 Duplicate check with custom distance and angle:
 
 ```sh
-# Mark images within 3 meters of the previous one as duplicates.
-# Duplicates won't be uploaded
+# Mark images within 5 meters of the previous one as duplicates
+# (default: 3 meters and 10 degrees). Duplicates won't be uploaded
 mapillary_tools process MY_CAPTURE_DIR \
-    --duplicate_distance 3 \
+    --duplicate_distance 5 \
     --duplicate_angle 360  # Set 360 to disable angle check
 ```
 

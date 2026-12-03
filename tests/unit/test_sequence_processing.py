@@ -399,6 +399,46 @@ def test_duplication(tmpdir: py.path.local):
     )
 
 
+@pytest.mark.parametrize(
+    "meters, angles, duplicate",
+    [
+        (2.0, (0, 0), True),
+        (2.9, (0, 9), True),
+        (3.1, (0, 0), False),
+        (2.0, (0, 11), False),
+        # Without a direction, by distance alone
+        (2.9, (None, None), True),
+        (3.1, (None, None), False),
+    ],
+)
+def test_duplicate_defaults(
+    tmpdir: py.path.local,
+    meters: float,
+    angles: tuple[float | None, float | None],
+    duplicate: bool,
+):
+    """
+    By default, as in the mobile apps, an image within 3 m of the image before
+    it, and within 10° of its direction, is a duplicate
+    """
+    lat = 1.0 + meters / 110_574
+    assert geo.gps_distance((1.0, 1.0), (lat, 1.0)) == pytest.approx(meters, abs=0.01)
+    sequence = [
+        _make_image_metadata(Path(tmpdir) / "a.jpg", 1.0, 1.0, 1, angle=angles[0]),
+        _make_image_metadata(Path(tmpdir) / "b.jpg", 1.0, lat, 2, angle=angles[1]),
+    ]
+
+    metadatas = psp.process_sequence_properties(sequence)
+
+    errors = [m.error for m in metadatas if isinstance(m, types.ErrorMetadata)]
+    if duplicate:
+        [error] = errors
+        assert isinstance(error, exceptions.MapillaryDuplicationError)
+        assert error.desc["filename"] == str(sequence[1].filename)
+    else:
+        assert errors == []
+
+
 def test_interpolation(tmpdir: py.path.local):
     curdir = tmpdir.mkdir("hello222").mkdir("world333")
     sequence: T.List[types.Metadata] = [
@@ -864,10 +904,10 @@ def test_split_sequence_by_filesize(tmpdir):
         ),
         # s2
         _make_image_metadata(
-            Path(tmpdir) / Path("./b.jpg"), 2.00001, 2.00001, 2, filesize=1
+            Path(tmpdir) / Path("./b.jpg"), 2.0001, 2.0001, 2, filesize=1
         ),
         _make_image_metadata(
-            Path(tmpdir) / Path("./c.jpg"), 2.00002, 2.00002, 2, filesize=1
+            Path(tmpdir) / Path("./c.jpg"), 2.0002, 2.0002, 2, filesize=1
         ),
     ]
 
@@ -882,8 +922,8 @@ def test_split_sequence_by_image_count(tmpdir):
     for i in range(1, max_allowed_images + 1):
         image = _make_image_metadata(
             Path(tmpdir) / Path(f"./a{i}.jpg"),
-            1 + i * 0.00001,
-            1 + i * 0.00001,
+            1 + i * 0.0001,
+            1 + i * 0.0001,
             i,
             filesize=1,
         )
@@ -900,8 +940,8 @@ def test_split_sequence_by_image_count_split(tmpdir):
     for i in range(1, max_allowed_images + 2):
         image = _make_image_metadata(
             Path(tmpdir) / Path(f"./a{i}.jpg"),
-            1 + i * 0.00001,
-            1 + i * 0.00001,
+            1 + i * 0.0001,
+            1 + i * 0.0001,
             i,
             filesize=1,
         )
@@ -917,10 +957,10 @@ def test_split_sequence_by_cutoff_time(tmpdir):
         _make_image_metadata(Path(tmpdir) / Path("./a.jpg"), 1, 1, 1, filesize=1),
         # s2
         _make_image_metadata(
-            Path(tmpdir) / Path("./b.jpg"), 1.00001, 1.00001, 600, filesize=1
+            Path(tmpdir) / Path("./b.jpg"), 1.0001, 1.0001, 600, filesize=1
         ),
         _make_image_metadata(
-            Path(tmpdir) / Path("./c.jpg"), 1.00002, 1.00002, 601, filesize=1
+            Path(tmpdir) / Path("./c.jpg"), 1.0002, 1.0002, 601, filesize=1
         ),
     ]
 
@@ -933,9 +973,9 @@ def test_split_sequence_no_split(tmpdir):
         # s1
         _make_image_metadata(Path(tmpdir) / Path("./a.jpg"), 1, 1, 1),
         # s2
-        _make_image_metadata(Path(tmpdir) / Path("./b.jpg"), 1.00001, 1.00001, 2),
+        _make_image_metadata(Path(tmpdir) / Path("./b.jpg"), 1.0001, 1.0001, 2),
         # s3
-        _make_image_metadata(Path(tmpdir) / Path("./c.jpg"), 1.00002, 1.00002, 3),
+        _make_image_metadata(Path(tmpdir) / Path("./c.jpg"), 1.0002, 1.0002, 3),
     ]
 
     metadatas = psp.process_sequence_properties(sequence)

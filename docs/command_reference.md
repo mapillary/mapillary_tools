@@ -99,7 +99,7 @@ Then each file is checked. Files that fail a check get an error entry and are no
 
 | Check                                   | Applies to      | Error                                                                    |
 | --------------------------------------- | --------------- | ------------------------------------------------------------------------ |
-| Same position and direction as the image before it (`--duplicate_distance` 0.1 m, `--duplicate_angle` 5°) | images | `MapillaryDuplicationError`, which does not fail the command |
+| Within `--duplicate_distance` (3 m) of the last image kept, and within `--duplicate_angle` (10°) of its direction | images | `MapillaryDuplicationError`, which does not fail the command |
 | Position (0, 0)                         | images, videos  | `MapillaryNullIslandError`                                               |
 | Average speed above 400 km/h            | sequences, videos | `MapillaryCaptureSpeedTooFastError`                                    |
 | GPS positions that jump back and forth  | sequences       | `MapillaryZigZagError` (turn off with `--skip_zigzag_check`)             |
@@ -158,7 +158,7 @@ give an `--overwrite_*` option.
 | `--no_file_time_as_capture_time`       |                               | Fail an image with a GPS position but no capture time, instead of giving it its file time. See the gotchas below. |
 | `--interpolate_directions`             |                               | Point each image at the next one, instead of using the direction from EXIF.                         |
 | `--cutoff_time`, `--cutoff_distance`   | 60 s, 100 m                   | Where to split sequences.                                                                           |
-| `--duplicate_distance`, `--duplicate_angle` | 0.1 m, 5°                | When an image counts as a duplicate of the one before it. `--duplicate_angle 360` ignores direction. |
+| `--duplicate_distance`, `--duplicate_angle` | 3 m, 10°                 | When an image counts as a duplicate of the last image kept. `--duplicate_angle 360` ignores direction. |
 | `--skip_zigzag_check`                  |                               | Do not fail sequences whose GPS zig-zags.                                                           |
 | `--device_make`, `--device_model`      |                               | Override the camera make and model.                                                                 |
 | `--overwrite_all_EXIF_tags`            |                               | Write the processed time, position, direction and orientation into the EXIF of the images. `--overwrite_EXIF_time_tag`, `--overwrite_EXIF_gps_tag`, `--overwrite_EXIF_direction_tag` and `--overwrite_EXIF_orientation_tag` write one each. |
@@ -200,6 +200,10 @@ Gotchas:
   `--interpolation_offset_time` shifts them before they are placed on a track, so it moves the images too. Both
   change the capture time that is uploaded: to fix a camera clock against a GPX, use
   `--interpolation_offset_time` alone.
+- An image within 3 m of the last image kept, and pointing within 10° of its direction, is left out as a duplicate
+  (`--duplicate_distance`, `--duplicate_angle`). Images without a direction are compared by distance alone. So
+  images taken less than 3 m apart, as when walking or stopped at a red light, are thinned out: of images 2 m
+  apart, every other one is left out.
 - The `--overwrite_*` options modify your original images.
 - An image with a GPS position of its own but no capture time that any source can read gets the earlier of its
   file modification and creation times (on Linux, the modification time), with a warning: a
@@ -506,6 +510,9 @@ Gotchas:
 - Unlike `process`, it does not look for a track beside each video by the default pattern: without
   `--geotag_source_path`, give the pattern, as in
   `--video_geotag_source '{"source": "gpx", "pattern": "%g.gpx"}'`.
+- The frames go through the duplicate check of `process`: frames within 3 m of the last frame kept, in about the
+  same direction, are left out. With `--video_sample_distance` below 3 m, or `--video_sample_interval` while moving
+  slowly, give a smaller `--duplicate_distance` too to keep them all.
 
 ## video_process_and_upload
 

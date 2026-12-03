@@ -143,8 +143,11 @@ MAPILLARY__EXPERIMENTAL_ENABLE_IMU: bool = _yes_or_no(
 CUTOFF_DISTANCE = float(os.getenv(_ENV_PREFIX + "CUTOFF_DISTANCE", 100))
 # In seconds
 CUTOFF_TIME = float(os.getenv(_ENV_PREFIX + "CUTOFF_TIME", 60))
-DUPLICATE_DISTANCE = float(os.getenv(_ENV_PREFIX + "DUPLICATE_DISTANCE", 0.1))
-DUPLICATE_ANGLE = float(os.getenv(_ENV_PREFIX + "DUPLICATE_ANGLE", 5))
+# In meters, as the mobile apps, and the default distance between video frames
+# (VIDEO_SAMPLE_DISTANCE)
+DUPLICATE_DISTANCE = float(os.getenv(_ENV_PREFIX + "DUPLICATE_DISTANCE", 3))
+# In degrees, as the mobile apps
+DUPLICATE_ANGLE = float(os.getenv(_ENV_PREFIX + "DUPLICATE_ANGLE", 10))
 MAX_CAPTURE_SPEED_KMH = float(
     os.getenv(_ENV_PREFIX + "MAX_CAPTURE_SPEED_KMH", 400)
 )  # 400 KM/h
