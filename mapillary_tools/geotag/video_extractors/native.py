@@ -213,11 +213,17 @@ class SeventymaiLogVideoExtractor(BaseVideoExtractor):
                 "No GPS data found from the video"
             )
 
+        # Only 70mai dashcams write this log. They record no model in their
+        # clips, nor in the log
+        make, model = extract_make_and_model(self.video_path)
+
         return types.VideoMetadata(
             filename=self.video_path,
             filesize=utils.get_file_size(self.video_path),
             filetype=types.FileType.VIDEO,
             points=T.cast(T.List[geo.Point], points),
+            make=make or "70mai",
+            model=model,
         )
 
 
