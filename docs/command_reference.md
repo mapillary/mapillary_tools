@@ -358,8 +358,11 @@ How a track is lined up with a video:
   then fail, and only logs the refusal as a warning. `--interpolation_use_gpx_start_time` refuses such a track too.
 - `process` uploads a long track with the warning, as that of a timelapse, but refuses a track of a day or more
   (a log of several trips) unless the video lasts more than half as long.
-- In `video_process`, give a timelapse without GPS of its own `--video_duration_ratio`: the seconds of capture
-  per second of video, such as 60 for one frame every 2 seconds played at 30 frames per second.
+- In `video_process`, give a timelapse without a GPS clock of its own (no GPS, or GPS positions without
+  timestamps) `--video_duration_ratio`: the seconds of capture per second of video, such as 60 for one frame
+  every 2 seconds played at 30 frames per second. It paces the capture times of the frames, in interval and in
+  distance sampling, and for a camera that stamps its creation time at the end of the recording, it places the
+  start that many times the video's duration before it.
 
 ### ExifTool
 
