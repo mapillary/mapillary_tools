@@ -1670,6 +1670,62 @@ def _warn_of_options_the_clock_overrides(
         )
 
 
+def _distance_sample_timestamp(
+    video_sample: mp4_sample_parser.Sample,
+    interp: geo.Point,
+    track_clock: VideoClock | None,
+    first_unix_time: float | None,
+    last_unix_time: float | None,
+    start_time: datetime.datetime | None,
+) -> datetime.datetime:
+    assert interp.time == video_sample.exact_composition_time, (
+        f"interpolated time {interp.time} should match the video sample time {video_sample.exact_composition_time}"
+    )
+    gps_unix_time = (
+        interp.get_unix_time()
+        if track_clock is None
+        else track_clock.to_unix_time(interp.time)
+    )
+    if gps_unix_time is not None:
+        assert first_unix_time is not None and last_unix_time is not None
+        # Frames up to 1 ms of video past either end of the track are
+        # kept, and their timestamps extrapolated. In a timelapse, 1 ms
+        # of video spans several ms of GPS time, and the geotagging
+        # stage allows a frame only 1 ms past the end of a GPX track
+        gps_unix_time = min(max(gps_unix_time, first_unix_time), last_unix_time)
+        return datetime.datetime.fromtimestamp(gps_unix_time, tz=datetime.timezone.utc)
+    assert start_time is not None
+    return start_time + datetime.timedelta(seconds=interp.time)
+
+
+def _distance_app1_payloads(
+    sorted_sample_indices: list[int],
+    sample_points_by_frame_idx: dict[int, tuple[mp4_sample_parser.Sample, geo.Point]],
+    video_metadata: types.VideoMetadata,
+    track_clock: VideoClock | None,
+    first_unix_time: float | None,
+    last_unix_time: float | None,
+    start_time: datetime.datetime | None,
+) -> list[bytes]:
+    payloads: list[bytes] = []
+    for sample_idx in sorted_sample_indices:
+        video_sample, interp = sample_points_by_frame_idx[sample_idx]
+        timestamp = _distance_sample_timestamp(
+            video_sample,
+            interp,
+            track_clock,
+            first_unix_time,
+            last_unix_time,
+            start_time,
+        )
+        exif_edit = ExifEdit.blank()
+        exif_edit.add_date_time_original(timestamp)
+        exif_edit.add_gps_datetime(timestamp)
+        _add_position(exif_edit, video_metadata, interp)
+        payloads.append(exif_edit.app1_segment())
+    return payloads
+
+
 def _sample_single_video_by_distance(
     video_path: Path,
     sample_dir: Path,
@@ -1806,13 +1862,28 @@ def _sample_single_video_by_distance(
                 f"Unable to extract video start time from {video_path}"
             )
 
+    payloads = (
+        _distance_app1_payloads(
+            sorted_sample_indices,
+            sample_points_by_frame_idx,
+            video_metadata,
+            track_clock,
+            first_unix_time,
+            last_unix_time,
+            start_time,
+        )
+        if ffmpeg.has_jpegapp_bsf()
+        else None
+    )
+
     with wip_dir_context(wip_sample_dir(sample_dir), sample_dir) as wip_dir:
-        ffmpeg.extract_specified_frames(
+        injected = ffmpeg.extract_specified_frames(
             video_path,
             wip_dir,
             frame_indices=set(sorted_sample_indices),
             stream_specifier=str(video_stream_idx),
             sample_aspect_ratio=video_stream.get("sample_aspect_ratio"),
+            jpeg_app_payloads=payloads,
         )
 
         frame_samples = ffmpeglib.FFMPEG.sort_selected_samples(
@@ -1831,33 +1902,26 @@ def _sample_single_video_by_distance(
                     f"Expect {sample_paths[0]} to be {idx + 1}th sample but got {frame_idx_1based}"
                 )
 
+        if injected:
+            LOG.info(
+                "FFmpeg inserted EXIF for %d JPEGs from the jpegapp sidecar",
+                len(frame_samples),
+            )
+            return
+
         for (_, sample_paths), sample_idx in zip(frame_samples, sorted_sample_indices):
             if sample_paths[0] is None:
                 continue
 
             video_sample, interp = sample_points_by_frame_idx[sample_idx]
-            assert interp.time == video_sample.exact_composition_time, (
-                f"interpolated time {interp.time} should match the video sample time {video_sample.exact_composition_time}"
+            timestamp = _distance_sample_timestamp(
+                video_sample,
+                interp,
+                track_clock,
+                first_unix_time,
+                last_unix_time,
+                start_time,
             )
-
-            gps_unix_time = (
-                interp.get_unix_time()
-                if track_clock is None
-                else track_clock.to_unix_time(interp.time)
-            )
-            if gps_unix_time is not None:
-                assert first_unix_time is not None and last_unix_time is not None
-                # Frames up to 1 ms of video past either end of the track are
-                # kept, and their timestamps extrapolated. In a timelapse, 1 ms
-                # of video spans several ms of GPS time, and the geotagging
-                # stage allows a frame only 1 ms past the end of a GPX track
-                gps_unix_time = min(max(gps_unix_time, first_unix_time), last_unix_time)
-                timestamp = datetime.datetime.fromtimestamp(
-                    gps_unix_time, tz=datetime.timezone.utc
-                )
-            else:
-                assert start_time is not None
-                timestamp = start_time + datetime.timedelta(seconds=interp.time)
             exif_edit = ExifEdit(sample_paths[0])
             exif_edit.add_date_time_original(timestamp)
             exif_edit.add_gps_datetime(timestamp)

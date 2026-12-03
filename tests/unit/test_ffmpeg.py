@@ -575,3 +575,79 @@ def test_frames_of_non_square_pixels_are_scaled(monkeypatch, tmp_path: Path):
         f"fps=1/2,{scale}",
         f"select={ffmpeg.FFMPEG.generate_binary_search([2, 9])},{scale}",
     ]
+
+
+def test_jpegapp_sidecar_option_is_hex_of_length_prefixed_records(tmp_path: Path):
+    from mapillary_tools.exif_write import pack_jpeg_app_record, write_jpeg_app_sidecar
+
+    payload = b"\xff\xe1\x00\x08Exif\x00\x00"
+    sidecar = tmp_path / "side.bin"
+    write_jpeg_app_sidecar(sidecar, [payload])
+    assert sidecar.read_bytes() == pack_jpeg_app_record(payload)
+
+    ff = ffmpeg.FFMPEG()
+    args, path = ff._jpeg_bsf_cli(sidecar)
+    try:
+        assert args == ["-/bsf:v", str(path)]
+        assert path.read_text(encoding="ascii") == (
+            "jpegapp=sidecar=" + sidecar.read_bytes().hex()
+        )
+    finally:
+        path.unlink()
+
+
+def test_extract_specified_frames_uses_jpegapp_sidecar(tmp_path: Path, monkeypatch):
+    from mapillary_tools.exif_write import pack_jpeg_app_record
+
+    ff = ffmpeg.FFMPEG()
+    monkeypatch.setattr(ff, "has_jpegapp_bsf", lambda: True)
+    monkeypatch.setattr(ff, "_supports", lambda _version: True)
+    payload = b"\xff\xe1\x00\x04XXXX"
+    seen: dict[str, str] = {}
+
+    def capture(cmd: list[str]) -> None:
+        option = cmd.index("-/bsf:v")
+        seen["bsf"] = Path(cmd[option + 1]).read_text(encoding="ascii")
+
+    monkeypatch.setattr(ff, "run_ffmpeg_non_interactive", capture)
+    injected = ff.extract_specified_frames(
+        tmp_path / "clip.mp4",
+        tmp_path,
+        {3},
+        jpeg_app_payloads=[payload],
+    )
+    assert injected is True
+    assert seen["bsf"] == "jpegapp=sidecar=" + pack_jpeg_app_record(payload).hex()
+
+
+def test_extract_specified_frames_without_jpegapp_leaves_exif(
+    tmp_path: Path, monkeypatch
+):
+    ff = ffmpeg.FFMPEG()
+    monkeypatch.setattr(ff, "has_jpegapp_bsf", lambda: False)
+    monkeypatch.setattr(ff, "_supports", lambda _version: True)
+    seen: dict[str, list[str]] = {}
+
+    def capture(cmd: list[str]) -> None:
+        seen["cmd"] = cmd
+
+    monkeypatch.setattr(ff, "run_ffmpeg_non_interactive", capture)
+    injected = ff.extract_specified_frames(
+        tmp_path / "clip.mp4",
+        tmp_path,
+        {3},
+        jpeg_app_payloads=[b"\xff\xe1\x00\x04XXXX"],
+    )
+    assert injected is False
+    assert "-/bsf:v" not in seen["cmd"]
+
+
+def test_blank_exif_app1_segment():
+    from mapillary_tools.exif_write import ExifEdit
+
+    edit = ExifEdit.blank()
+    edit.add_make("GoPro")
+    segment = edit.app1_segment()
+    assert segment[:2] == b"\xff\xe1"
+    assert int.from_bytes(segment[2:4], "big") == len(segment) - 2
+    assert segment[4:10] == b"Exif\x00\x00"
