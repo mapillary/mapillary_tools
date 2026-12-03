@@ -5,8 +5,8 @@
 
 """
 An image with a GPS position but no capture time in its metadata gets its file
-time from geotag/factory.process, if asked for (--use_file_time_as_capture_time)
-and no source reads a capture time for it
+time from geotag/factory.process, unless told not to
+(--no_file_time_as_capture_time), if no source reads a capture time for it
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def test_an_image_without_gps_still_fails(tmp_path: Path):
     assert str(metadata.error) == "Unable to extract timestamp from the image"
 
 
-def test_the_image_fails_unless_the_file_time_is_asked_for(tmp_path: Path, caplog):
+def test_the_image_fails_without_the_file_time(tmp_path: Path, caplog):
     image = _write_image(tmp_path / "image.jpg")
     xml_path = _write_xml(tmp_path / "image.xml", image, None)
 
@@ -207,5 +207,5 @@ def test_the_image_fails_unless_the_file_time_is_asked_for(tmp_path: Path, caplo
         "Unable to extract timestamp from the image: it has a GPS position but no "
         "capture time."
     )
-    assert "--use_file_time_as_capture_time" in str(metadata.error)
+    assert "file time" not in str(metadata.error)
     assert _file_time_warnings(caplog) == []

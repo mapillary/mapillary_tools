@@ -1380,8 +1380,8 @@ def test_capture_speed_error_says_when_times_are_file_times(
     tmpdir: py.path.local, file_timed: int
 ):
     """
-    Images given their file times (--use_file_time_as_capture_time) that are
-    too fast for their positions: the error says where the times came from,
+    Images given their file times, for want of a capture time, that are too
+    fast for their positions: the error says where the times came from,
     and only then
     """
     sequence = [
@@ -1406,10 +1406,10 @@ def test_capture_speed_error_says_when_times_are_file_times(
         if file_timed:
             assert str(error).endswith(
                 f"km/h. The capture times of {file_timed} of the 2 images are their "
-                "file times (--use_file_time_as_capture_time), which are usually "
-                "when the files were exported, downloaded or copied, not when the "
-                "images were taken. Write the real capture times into the images "
-                "instead"
+                "file times, as they have no capture time in their metadata. File "
+                "times are usually when the files were exported, downloaded or "
+                "copied, not when the images were taken. Write the real capture "
+                "times into the images instead"
             )
         else:
             assert str(error).endswith(" km/h")

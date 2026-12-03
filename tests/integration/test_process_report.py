@@ -366,7 +366,7 @@ def _write_image_without_capture_time(image_path: Path) -> Path:
     return image_path
 
 
-def test_process_fails_an_image_without_capture_time_by_default(
+def test_process_fails_an_image_without_capture_time_when_told_to(
     tmpdir: py.path.local,
 ):
     root = Path(str(tmpdir))
@@ -375,7 +375,11 @@ def test_process_fails_an_image_without_capture_time_by_default(
     # Without ExifTool installed, the default exiftool_runtime source, tried
     # last, would report that instead
     descs, report = _run_process_with_report(
-        [image_path.parent], root, "--geotag_source", "native"
+        [image_path.parent],
+        root,
+        "--geotag_source",
+        "native",
+        "--no_file_time_as_capture_time",
     )
 
     [desc] = descs
@@ -384,7 +388,6 @@ def test_process_fails_an_image_without_capture_time_by_default(
         "Unable to extract timestamp from the image: it has a GPS position but no "
         "capture time."
     )
-    assert "--use_file_time_as_capture_time" in desc["error"]["message"]
     assert report["warnings"] == []
 
 
@@ -392,18 +395,16 @@ def test_process_report_warns_of_an_image_given_its_file_time(
     tmpdir: py.path.local,
 ):
     """
-    With --use_file_time_as_capture_time, an image with a GPS position but no
-    capture time gets the earlier of its file times as its capture time, and a
-    warning in the report
+    By default, an image with a GPS position but no capture time gets the
+    earlier of its file times as its capture time, and a warning in the report
     """
     root = Path(str(tmpdir))
     image_path = _write_image_without_capture_time(
         root / "images" / "no_capture_time.jpg"
     )
 
-    descs, report = _run_process_with_report(
-        [image_path.parent], root, "--use_file_time_as_capture_time"
-    )
+    # The default geotag sources, with or without ExifTool installed
+    descs, report = _run_process_with_report([image_path.parent], root)
 
     [desc] = descs
     assert "error" not in desc

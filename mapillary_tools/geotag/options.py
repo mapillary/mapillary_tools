@@ -66,8 +66,8 @@ class SourceOption:
     named_video_type: types.FileType | None = None
 
     # Whether an image with a GPS position but no capture time gets its file
-    # time (--use_file_time_as_capture_time). Read by the sources that read the
-    # position of an image from the image itself. Set by
+    # time (process, unless --no_file_time_as_capture_time). Read by the
+    # sources that read the position of an image from the image itself. Set by
     # process_geotag_properties, and not in the JSON schema
     use_file_time: bool = False
 

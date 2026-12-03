@@ -460,10 +460,10 @@ def _check_sequences_by_limits(
             if file_timed:
                 message += (
                     f". The capture times of {file_timed} of the {len(sequence)} "
-                    "images are their file times (--use_file_time_as_capture_time), "
-                    "which are usually when the files were exported, downloaded or "
-                    "copied, not when the images were taken. Write the real capture "
-                    "times into the images instead"
+                    "images are their file times, as they have no capture time in "
+                    "their metadata. File times are usually when the files were "
+                    "exported, downloaded or copied, not when the images were "
+                    "taken. Write the real capture times into the images instead"
                 )
             error = exceptions.MapillaryCaptureSpeedTooFastError(message)
             LOG.error(f"{_sequence_name(sequence)}: {error}")
