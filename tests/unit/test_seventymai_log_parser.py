@@ -125,7 +125,8 @@ def test_clip_recorded_with_a_fix(tmp_path: Path):
 
     metadata = NativeVideoExtractor(video_path).extract()
     assert metadata.filetype == types.FileType.VIDEO
-    assert metadata.make is None and metadata.model is None
+    # Only 70mai dashcams write the log, and they record no model
+    assert metadata.make == "70mai" and metadata.model is None
 
 
 @pytest.mark.parametrize(
@@ -722,6 +723,20 @@ def test_clip_without_gps_time_not_placed(
             NativeVideoExtractor(video_path).extract()
     assert "Ignoring the GPS log of" in caplog.text
     assert reason in caplog.text
+
+
+def test_make_and_model_of_the_clip_kept(tmp_path: Path):
+    # A clip that records a make and model of its own keeps them
+    video_path = _clip(tmp_path)
+    data = video_path.read_bytes()
+    udta = _box(b"udta", _box(b"@mak", b"Acme") + _box(b"@mod", b"Dash 1"))
+    ftyp_size = struct.unpack(">I", data[:4])[0]
+    moov = data[ftyp_size + 8 :]
+    video_path.write_bytes(data[:ftyp_size] + _box(b"moov", moov + udta))
+    _write(tmp_path, _rows(CLIP_TIMES))
+
+    metadata = NativeVideoExtractor(video_path).extract()
+    assert (metadata.make, metadata.model) == ("Acme", "Dash 1")
 
 
 def test_log_read_once_for_all_its_clips(tmp_path: Path):
