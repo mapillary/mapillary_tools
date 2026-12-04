@@ -202,6 +202,14 @@ MAX_IMAGE_UPLOAD_WORKERS: int = int(
 # but it affects the responsiveness of the upload progress bar
 UPLOAD_CHUNK_SIZE_MB: float = float(os.getenv(_ENV_PREFIX + "UPLOAD_CHUNK_SIZE_MB", 2))
 MAX_UPLOAD_RETRIES: int = int(os.getenv(_ENV_PREFIX + "MAX_UPLOAD_RETRIES", 200))
+# The largest upload of a video as one sequence. A larger video, or part of
+# its track between gaps, is uploaded in pieces of about equal length, each a
+# sequence of its own (see uploader.VideoUploader). Mapillary keeps a handle
+# of about 210 bytes for each 20 MB uploaded with the sequence, and cannot
+# keep that of an upload of about 100 GB with the positions of its frames
+MAX_VIDEO_UPLOAD_SIZE: int | None = _parse_filesize(
+    os.getenv(_ENV_PREFIX + "MAX_VIDEO_UPLOAD_SIZE", "32G")
+)
 MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN: bool = _yes_or_no(
     os.getenv("MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN", "NO")
 )
