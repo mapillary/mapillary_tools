@@ -3,6 +3,7 @@
 # This source code is licensed under the BSD license found in the
 # LICENSE file in the root directory of this source tree.
 
+import contextlib
 import datetime
 import json
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import typing as T
 from pathlib import Path
 
 import py.path
@@ -223,6 +225,33 @@ def test_upload_skips_files_deleted_after_process(
     assert str(deleted_image) in ex.value.stderr
 
 
+@contextlib.contextmanager
+def _server_closing_connections() -> T.Iterator[str]:
+    """
+    A server that closes every connection at once, as a proxy that rejects
+    them does. Yields its URL
+    """
+    stop = threading.Event()
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(0.1)
+
+        def _close_connections():
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except socket.timeout:
+                    continue
+                conn.close()
+
+        thread = threading.Thread(target=_close_connections, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.getsockname()[1]}"
+        finally:
+            stop.set()
+            thread.join()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGINT is POSIX only")
 @pytest.mark.usefixtures("setup_config", "setup_upload")
 def test_upload_stops_on_ctrl_c_while_retrying(setup_data: py.path.local):
@@ -233,10 +262,9 @@ def test_upload_stops_on_ctrl_c_while_retrying(setup_data: py.path.local):
     images = setup_data.join("images")
     run_command([str(images)], "process")
 
-    # Bound but not listening: every connection to it is refused
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as refusing:
-        refusing.bind(("127.0.0.1", 0))
-        unreachable = f"https://127.0.0.1:{refusing.getsockname()[1]}"
+    # Not a closed port: on some systems (such as the macOS runners) a
+    # connection to one hangs until it times out instead of being refused
+    with _server_closing_connections() as unreachable:
         proc = subprocess.Popen(
             [*shlex.split(EXECUTABLE), "upload", str(images), "--user_name", USERNAME],
             env={
