@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import concurrent.futures
 import dataclasses
 import datetime
 import email.utils
@@ -59,6 +58,8 @@ from .serializer.description import (
 
 
 LOG = logging.getLogger(__name__)
+
+_WorkResult = T.TypeVar("_WorkResult")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -926,26 +927,15 @@ class ImageSequenceUploader:
 
         upload_interrupted = threading.Event()
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(
-                    self._upload_images_from_queue,
-                    image_queue,
-                    lock,
-                    upload_interrupted,
-                    sequence_progress,
-                )
-                for _ in range(max_workers)
-            ]
-
-            indexed_image_file_handles = []
-
-            try:
-                for future in futures:
-                    indexed_image_file_handles.extend(future.result())
-            except KeyboardInterrupt as ex:
-                upload_interrupted.set()
-                raise ex
+        indexed_image_file_handles: list[tuple[int, str]] = []
+        for worker_file_handles in _run_workers(
+            lambda: self._upload_images_from_queue(
+                image_queue, lock, upload_interrupted, sequence_progress
+            ),
+            max_workers,
+            upload_interrupted,
+        ):
+            indexed_image_file_handles.extend(worker_file_handles)
 
         # All tasks should be done here, so below is more like assertion
         image_queue.join()
@@ -995,7 +985,10 @@ class ImageSequenceUploader:
 
                 # image_progress will be updated during uploading
                 file_handle = self.cached_image_uploader.upload(
-                    user_session, image_metadata, image_progress
+                    user_session,
+                    image_metadata,
+                    image_progress,
+                    interrupted=upload_interrupted,
                 )
 
                 # Update chunk_size (it was constant if set)
@@ -1032,10 +1025,13 @@ class CachedImageUploader:
         user_session: requests.Session,
         image_metadata: types.ImageMetadata,
         image_progress: dict[str, T.Any],
+        interrupted: threading.Event | None = None,
     ) -> str:
         image_bytes = self.dump_image_bytes(image_metadata)
 
-        uploader = Uploader(self.upload_options, user_session=user_session)
+        uploader = Uploader(
+            self.upload_options, user_session=user_session, interrupted=interrupted
+        )
 
         session_key = uploader._gen_session_key(io.BytesIO(image_bytes), image_progress)
 
@@ -1104,9 +1100,14 @@ class Uploader:
         upload_options: UploadOptions,
         user_session: requests.Session | None = None,
         emitter: EventEmitter | None = None,
+        interrupted: threading.Event | None = None,
     ):
         self.upload_options = upload_options
         self.user_session = user_session
+        # Set when the upload is interrupted (Ctrl+C) while this uploader runs
+        # in a worker thread, which Ctrl+C does not reach: the upload stops
+        # retrying then
+        self.interrupted = interrupted
         if emitter is None:
             # An empty event emitter that does nothing
             self.emitter = EventEmitter()
@@ -1244,7 +1245,7 @@ class Uploader:
             f"Error uploading {self._upload_name(progress)} at {offset=} since {begin_offset=}: {ex.__class__.__name__}: {ex}"
         )
 
-        if retries <= constants.MAX_UPLOAD_RETRIES:
+        if retries <= constants.MAX_UPLOAD_RETRIES and not self._is_interrupted():
             retriable, retry_after_sec = _is_retriable_exception(ex)
             if retriable:
                 self.emitter.emit("upload_retrying", progress)
@@ -1260,13 +1261,24 @@ class Uploader:
                 LOG.info(
                     f"Retrying in {sleep_for} seconds ({retries}/{constants.MAX_UPLOAD_RETRIES})"
                 )
-                if sleep_for:
-                    time.sleep(sleep_for)
-
-                return
+                if not self._wait_to_retry(sleep_for):
+                    return
 
         self.emitter.emit("upload_failed", progress)
+        if self._is_interrupted():
+            raise KeyboardInterrupt from ex
         raise ex
+
+    def _is_interrupted(self) -> bool:
+        return self.interrupted is not None and self.interrupted.is_set()
+
+    def _wait_to_retry(self, seconds: float) -> bool:
+        """Wait before a retry. Return True if interrupted while waiting"""
+        if self.interrupted is None:
+            if seconds:
+                time.sleep(seconds)
+            return False
+        return self.interrupted.wait(seconds)
 
     @classmethod
     def _upload_name(cls, progress: UploaderProgress):
@@ -1371,6 +1383,57 @@ class Uploader:
             session_key = _suffix_session_key(session_key, types.FileType(filetype))
 
         return session_key
+
+
+# How long the main thread waits for a worker before it looks again: Ctrl+C
+# may not interrupt a wait without a timeout on Windows
+_WORKER_JOIN_TIMEOUT = 0.5
+
+
+def _run_workers(
+    work: T.Callable[[], _WorkResult],
+    num_workers: int,
+    interrupted: threading.Event,
+) -> list[_WorkResult]:
+    """
+    Run work in num_workers threads at once, and return what each returned,
+    or raise the first exception that one raised, once all have finished.
+
+    On Ctrl+C, set interrupted, and raise without waiting for the workers:
+    they are daemon threads, which do not keep the process running either.
+    Python waits for the threads of a ThreadPoolExecutor when it exits, but a
+    worker can be in a request that takes a minute to time out.
+    """
+    # What each worker returned, or the exception that it raised
+    outcomes: list[_WorkResult | BaseException | None] = [None] * num_workers
+
+    def _work(worker_idx: int) -> None:
+        try:
+            outcomes[worker_idx] = work()
+        except BaseException as ex:  # Include KeyboardInterrupt
+            outcomes[worker_idx] = ex
+
+    workers = [
+        threading.Thread(target=_work, args=(worker_idx,), daemon=True)
+        for worker_idx in range(num_workers)
+    ]
+
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            while worker.is_alive():
+                worker.join(_WORKER_JOIN_TIMEOUT)
+    except KeyboardInterrupt:
+        interrupted.set()
+        raise
+
+    results: list[_WorkResult] = []
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        results.append(T.cast(_WorkResult, outcome))
+    return results
 
 
 def upload_key(paths: T.Iterable[Path], part: str | None = None) -> str:

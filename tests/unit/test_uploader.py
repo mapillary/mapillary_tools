@@ -3,12 +3,15 @@
 # This source code is licensed under the BSD license found in the
 # LICENSE file in the root directory of this source tree.
 
+import _thread
 import dataclasses
 import errno
+import io
 import json
 import logging
 import shutil
 import threading
+import time
 import typing as T
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -288,6 +291,75 @@ def test_finish_upload_without_cluster_id_fails(monkeypatch, body: bytes):
         "Cluster ID not found in the response, so the upload was not finished"
     )
     assert finished == []
+
+
+def _uploader_failing_with(
+    monkeypatch: pytest.MonkeyPatch,
+    errors: T.List[Exception],
+    interrupted: threading.Event,
+    emitter: uploader.EventEmitter,
+) -> T.Tuple[uploader.Uploader, T.List[int]]:
+    """An uploader whose attempts raise the errors in turn, then succeed"""
+    attempts: T.List[int] = []
+
+    def _upload_stream_retryable(*args, **kwargs) -> str:
+        attempts.append(len(attempts))
+        if len(attempts) <= len(errors):
+            raise errors[len(attempts) - 1]
+        return "file_handle"
+
+    monkeypatch.setattr(
+        uploader.Uploader, "_upload_stream_retryable", _upload_stream_retryable
+    )
+    user_items: T.Dict[str, str] = {"user_upload_token": "YOUR_USER_ACCESS_TOKEN"}
+    mly_uploader = uploader.Uploader(
+        uploader.UploadOptions(T.cast(T.Any, user_items)),
+        emitter=emitter,
+        interrupted=interrupted,
+    )
+    return mly_uploader, attempts
+
+
+def test_upload_stops_retrying_when_interrupted_while_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    interrupted = threading.Event()
+    emitter = uploader.EventEmitter()
+    failed: T.List[dict] = []
+    emitter.on("upload_failed")(failed.append)
+    # Interrupted (Ctrl+C) as it starts to wait 2 seconds to retry
+    emitter.on("upload_retrying")(lambda payload: interrupted.set())
+    mly_uploader, attempts = _uploader_failing_with(
+        monkeypatch,
+        [requests.ConnectionError("Connection refused")] * 2,
+        interrupted,
+        emitter,
+    )
+
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        mly_uploader.upload_stream(io.BytesIO(b"image"), session_key="key")
+
+    assert attempts == [0]
+    assert len(failed) == 1
+    assert isinstance(exc_info.value.__cause__, requests.ConnectionError)
+
+
+def test_upload_retries_unless_interrupted(monkeypatch: pytest.MonkeyPatch):
+    # Retried at once, without a wait
+    resp = requests.Response()
+    resp.status_code = 412
+    resp._content = b'{"debug_info": {"retriable": true, "type": "OffsetInvalidError"}}'
+    mly_uploader, attempts = _uploader_failing_with(
+        monkeypatch,
+        [requests.HTTPError("412", response=resp)],
+        threading.Event(),
+        uploader.EventEmitter(),
+    )
+
+    file_handle = mly_uploader.upload_stream(io.BytesIO(b"image"), session_key="key")
+
+    assert file_handle == "file_handle"
+    assert attempts == [0, 1]
 
 
 def _write_empty_mp4(path: Path, timescale: int) -> None:
@@ -1369,3 +1441,99 @@ class TestImageSequenceUploader:
         )
         assert "entity_size" in start_payload, "upload_start should contain entity_size"
         assert start_payload["sequence_uuid"] == "event_test_sequence"
+
+    def _sequence_uploader(
+        self, setup_unittest_data: py.path.local, num_images: int
+    ) -> T.Tuple[uploader.ImageSequenceUploader, T.List[types.ImageMetadata]]:
+        upload_options = uploader.UploadOptions(
+            {"user_upload_token": "YOUR_USER_ACCESS_TOKEN"},
+            upload_cache_path=Path(setup_unittest_data.join("upload_cache")),
+            num_upload_workers=4,
+            dry_run=True,
+        )
+        sequence_uploader = uploader.ImageSequenceUploader(
+            upload_options, uploader.EventEmitter()
+        )
+        test_exif = setup_unittest_data.join("test_exif.jpg")
+        image_metadatas = [
+            description.DescriptionJSONSerializer.from_desc(
+                {
+                    "MAPLatitude": 58.5927694 + i * 0.0001,
+                    "MAPLongitude": 16.1840944,
+                    "MAPCaptureTime": f"2021_02_13_13_24_{i:02d}_140",
+                    "filename": str(test_exif),
+                    "filetype": "image",
+                    "MAPSequenceUUID": "sequence_1",
+                }
+            )
+            for i in range(num_images)
+        ]
+        return sequence_uploader, image_metadatas
+
+    def test_ctrl_c_stops_the_workers_retrying(
+        self, setup_unittest_data: py.path.local, monkeypatch: pytest.MonkeyPatch
+    ):
+        """
+        Ctrl+C stops an upload whose workers wait to retry, as they do when
+        the upload service cannot be reached
+        """
+        workers: T.Set[threading.Thread] = set()
+        retrying = threading.Event()
+
+        def _upload_stream_retryable(*args, **kwargs):
+            workers.add(threading.current_thread())
+            retrying.set()
+            raise requests.ConnectionError("Connection refused")
+
+        monkeypatch.setattr(
+            uploader.Uploader, "_upload_stream_retryable", _upload_stream_retryable
+        )
+        # The workers would retry for 2 + 4 + 8 seconds before they give up
+        monkeypatch.setattr(constants, "MAX_UPLOAD_RETRIES", 3)
+        sequence_uploader, image_metadatas = self._sequence_uploader(
+            setup_unittest_data, 8
+        )
+
+        def _press_ctrl_c():
+            if retrying.wait(10):
+                _thread.interrupt_main()
+
+        threading.Thread(target=_press_ctrl_c, daemon=True).start()
+
+        started_at = time.monotonic()
+        with pytest.raises(KeyboardInterrupt):
+            list(sequence_uploader.upload_images(image_metadatas))
+        assert time.monotonic() - started_at < 5
+
+        # The workers stop instead of retrying
+        deadline = time.monotonic() + 5
+        while any(w.is_alive() for w in workers) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert workers
+        assert not any(w.is_alive() for w in workers)
+
+    def test_worker_error_fails_the_sequence(
+        self, setup_unittest_data: py.path.local, monkeypatch: pytest.MonkeyPatch
+    ):
+        workers: T.Set[threading.Thread] = set()
+
+        def _upload_stream_retryable(*args, **kwargs):
+            workers.add(threading.current_thread())
+            raise RuntimeError("Not retriable")
+
+        monkeypatch.setattr(
+            uploader.Uploader, "_upload_stream_retryable", _upload_stream_retryable
+        )
+        sequence_uploader, image_metadatas = self._sequence_uploader(
+            setup_unittest_data, 8
+        )
+
+        results = list(sequence_uploader.upload_images(image_metadatas))
+
+        assert len(results) == 1
+        sequence_uuid, upload_result = results[0]
+        assert sequence_uuid == "sequence_1"
+        assert isinstance(upload_result.error, RuntimeError)
+        assert str(upload_result.error) == "Not retriable"
+        assert workers
+        assert not any(w.is_alive() for w in workers)

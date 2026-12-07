@@ -5,7 +5,14 @@
 
 import datetime
 import json
+import os
+import shlex
+import signal
+import socket
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 
 import py.path
@@ -15,13 +22,16 @@ from mapillary_tools.geotag.video_extractors.native import NativeVideoExtractor
 
 from .fixtures import (
     assert_contains_image_descs,
+    EXECUTABLE,
     extract_all_uploaded_descs,
+    run_command,
     run_process_and_upload_for_descs,
     run_process_for_descs,
     run_upload,
     setup_config,
     setup_data,
     setup_upload,
+    USERNAME,
 )
 
 
@@ -211,3 +221,65 @@ def test_upload_skips_files_deleted_after_process(
     # The error names both
     assert str(video_without_gps) in ex.value.stderr
     assert str(deleted_image) in ex.value.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT is POSIX only")
+@pytest.mark.usefixtures("setup_config", "setup_upload")
+def test_upload_stops_on_ctrl_c_while_retrying(setup_data: py.path.local):
+    """
+    One Ctrl+C stops an image upload that waits to retry, as it does when the
+    upload service cannot be reached
+    """
+    images = setup_data.join("images")
+    run_command([str(images)], "process")
+
+    # Bound but not listening: every connection to it is refused
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as refusing:
+        refusing.bind(("127.0.0.1", 0))
+        unreachable = f"https://127.0.0.1:{refusing.getsockname()[1]}"
+        proc = subprocess.Popen(
+            [*shlex.split(EXECUTABLE), "upload", str(images), "--user_name", USERNAME],
+            env={
+                **os.environ,
+                "MAPILLARY_UPLOAD_ENDPOINT": f"{unreachable}/mapillary_public_uploads",
+                "MAPILLARY_GRAPH_API_ENDPOINT": unreachable,
+            },
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert proc.stdout is not None
+        lines: list[str] = []
+        retrying = threading.Event()
+
+        def _read(stdout):
+            for line in stdout:
+                lines.append(line)
+                if "Retrying in" in line:
+                    retrying.set()
+
+        reader = threading.Thread(target=_read, args=(proc.stdout,), daemon=True)
+        reader.start()
+
+        try:
+            deadline = time.monotonic() + 60
+            while not retrying.wait(0.1):
+                if proc.poll() is not None or deadline < time.monotonic():
+                    break
+            if retrying.is_set():
+                proc.send_signal(signal.SIGINT)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            running = proc.poll() is None
+            if running:
+                proc.kill()
+                proc.wait()
+
+    reader.join(10)
+    output = "".join(lines)
+    assert retrying.is_set(), f"Never retried:\n{output}"
+    assert not running, f"Still running 10 seconds after Ctrl+C:\n{output}"
+    assert proc.returncode == 130, output
