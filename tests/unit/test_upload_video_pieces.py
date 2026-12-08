@@ -10,6 +10,7 @@ pieces, one sequence for each part of its track between them.
 
 from __future__ import annotations
 
+import dataclasses
 import errno
 import io
 import typing as T
@@ -39,6 +40,12 @@ from ..integration.fixtures import setup_upload  # noqa: F401
 from .test_simple_mp4_cut import _build_mp4, _sample_names, _Track, _video
 
 _USER_ITEMS: T.Any = {"user_upload_token": "YOUR_USER_ACCESS_TOKEN"}
+
+
+@pytest.fixture(autouse=True)
+def _no_min_video_upload_size(monkeypatch):
+    """The test videos are far smaller than constants.MIN_VIDEO_UPLOAD_SIZE"""
+    monkeypatch.setattr(constants, "MIN_VIDEO_UPLOAD_SIZE", 0)
 
 
 def _points(times: T.Iterable[float], lat: float | None = None) -> list[geo.Point]:
@@ -94,7 +101,8 @@ def _uploaded(upload_dir: py.path.local) -> list[tuple[list[str], list[float]]]:
         data = path.read_bytes()
         moov = sample_parser.MovieBoxParser.parse_stream(io.BytesIO(data))
         names = [
-            name
+            # Without the padding of _LargeTrack
+            name.split(";")[0]
             for track in moov.extract_tracks()
             if track.is_video_track()
             for name in _sample_names(data, track)
@@ -268,6 +276,149 @@ class TestUploadInPieces:
         assert "more than all of it" in caplog.text
 
 
+@dataclasses.dataclass
+class _LargeTrack(_Track):
+    """Samples of 10 kB, so that they make up most of an upload"""
+
+    def sample_data(self, idx: int) -> bytes:
+        return super().sample_data(idx).ljust(10_000, b"x")
+
+
+def _large_video(syncs=frozenset(range(0, 30, 5))) -> _Track:
+    """30 frames of 1 second, a sync sample every 5"""
+    return _LargeTrack("v", b"vide", 1000, [1000] * 30, set(syncs))
+
+
+class TestUploadInPiecesOfAtMostTheMaxSize:
+    def _metadata_without_gaps(self, video: Path) -> types.VideoMetadata:
+        return types.VideoMetadata(
+            video, types.FileType.VIDEO, points=_points(range(1, 29))
+        )
+
+    def test_pieces_of_about_equal_length(
+        self, tmp_path: Path, setup_upload, monkeypatch
+    ):
+        video = _write_video(tmp_path / "video.mp4", _large_video())
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", 200_000)
+
+        results, started = _upload_videos([self._metadata_without_gaps(video)])
+
+        assert [(r.result, r.error) for r in results] == [("0", None), ("0", None)]
+        assert [p["video_piece_keys"] for p in started] == [
+            ["1000-14000", "15000-28000"]
+        ] * 2
+        assert _uploaded(setup_upload) == [
+            (_samples("v", 0, 15), [float(t) for t in range(1, 15)]),
+            (_samples("v", 15, 30), [float(t) for t in range(0, 14)]),
+        ]
+        assert all(
+            path.stat().st_size <= 200_000 for path in Path(setup_upload).glob("*.mp4")
+        )
+
+    def test_parts_between_gaps_in_smaller_pieces(
+        self, tmp_path: Path, setup_upload, monkeypatch
+    ):
+        video = _write_video(tmp_path / "video.mp4", _large_video())
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", 60_000)
+
+        results, started = _upload_videos([_metadata(video)])
+
+        assert [r.error for r in results] == [None] * 4
+        assert started[0]["video_piece_keys"] == [
+            "1000-4000",
+            "5000-8000",
+            "21000-24000",
+            "25000-28000",
+        ]
+        assert [names for names, _ in _uploaded(setup_upload)] == [
+            _samples("v", 0, 5),
+            _samples("v", 5, 10),
+            _samples("v", 20, 25),
+            _samples("v", 25, 30),
+        ]
+
+    def test_whole_if_its_upload_is_no_larger(
+        self, tmp_path: Path, setup_upload, monkeypatch
+    ):
+        # The audio track makes the file larger, but is not uploaded
+        audio = _LargeTrack("a", b"soun", 48000, [48000] * 30, set(range(30)))
+        video = _write_video(tmp_path / "video.mp4", _large_video(), audio)
+        assert 400_000 < video.stat().st_size
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", 400_000)
+
+        results, started = _upload_videos([self._metadata_without_gaps(video)])
+
+        assert [(r.error, r.video_piece_idx) for r in results] == [(None, None)]
+        assert "video_piece_idx" not in started[0]
+        assert [names for names, _ in _uploaded(setup_upload)] == [_samples("v", 0, 30)]
+
+    def test_whole_if_its_sync_samples_are_too_far_apart(
+        self, tmp_path: Path, setup_upload, monkeypatch, caplog
+    ):
+        # Each piece would start with the video
+        video = _write_video(tmp_path / "video.mp4", _large_video(syncs={0}))
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", 200_000)
+
+        results, started = _upload_videos([self._metadata_without_gaps(video)])
+
+        assert [(r.error, r.video_piece_idx) for r in results] == [(None, None)]
+        assert "video_piece_idx" not in started[0]
+        assert [names for names, _ in _uploaded(setup_upload)] == [_samples("v", 0, 30)]
+        assert "its sync samples are so far apart that its pieces" in caplog.text
+
+    def test_not_in_pieces_without_a_max_size(
+        self, tmp_path: Path, setup_upload, monkeypatch
+    ):
+        video = _write_video(tmp_path / "video.mp4", _large_video())
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", None)
+
+        results, started = _upload_videos([self._metadata_without_gaps(video)])
+
+        assert len(results) == 1 and results[0].error is None
+        assert "video_piece_idx" not in started[0]
+
+    @pytest.mark.parametrize("max_size", [-1, 0, 60_000])
+    def test_max_size_below_the_min_is_raised_to_it(
+        self, tmp_path: Path, setup_upload, monkeypatch, caplog, max_size: int
+    ):
+        videos = [
+            _write_video(tmp_path / f"video{idx}.mp4", _large_video())
+            for idx in range(2)
+        ]
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", max_size)
+        monkeypatch.setattr(constants, "MIN_VIDEO_UPLOAD_SIZE", 200_000)
+
+        results, started = _upload_videos(
+            [self._metadata_without_gaps(video) for video in videos]
+        )
+
+        # As with a max size of 200_000 (test_pieces_of_about_equal_length)
+        assert [(r.result, r.error) for r in results] == [("0", None)] * 4
+        assert [p["video_piece_keys"] for p in started] == [
+            ["1000-14000", "15000-28000"]
+        ] * 4
+        assert all(
+            path.stat().st_size <= 200_000 for path in Path(setup_upload).glob("*.mp4")
+        )
+        # Once, not for each video
+        assert caplog.text.count("MAPILLARY_TOOLS_MAX_VIDEO_UPLOAD_SIZE") == 1
+        assert "smaller than 195.3 KiB, which it is raised to" in caplog.text
+
+    def test_max_size_not_below_the_min_unchanged(
+        self, tmp_path: Path, setup_upload, monkeypatch, caplog
+    ):
+        video = _write_video(tmp_path / "video.mp4", _large_video())
+        monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", 200_000)
+        monkeypatch.setattr(constants, "MIN_VIDEO_UPLOAD_SIZE", 200_000)
+
+        results, started = _upload_videos([self._metadata_without_gaps(video)])
+
+        assert [p["video_piece_keys"] for p in started] == [
+            ["1000-14000", "15000-28000"]
+        ] * 2
+        assert "MAPILLARY_TOOLS_MAX_VIDEO_UPLOAD_SIZE" not in caplog.text
+
+
 class TestUploadHistory:
     @pytest.fixture(autouse=True)
     def _setup(self, tmp_path: Path, monkeypatch, setup_upload):
@@ -282,10 +433,24 @@ class TestUploadHistory:
             constants, "MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN", True
         )
 
-    def _upload(self, metadata: types.VideoMetadata, monkeypatch, fail_piece=None):
-        """Upload, failing to finish the piece of index fail_piece; return the pieces finished"""
+    def _upload(
+        self,
+        metadata: types.VideoMetadata,
+        monkeypatch,
+        fail_piece=None,
+        max_upload_size=None,
+    ):
+        """
+        Upload, failing to finish the piece of index fail_piece, with
+        constants.MAX_VIDEO_UPLOAD_SIZE set to max_upload_size if given;
+        return the pieces finished
+        """
         monkeypatch.undo()
         self._history(metadata.filename.parent.parent, monkeypatch)
+        # Undone with the rest (see _no_min_video_upload_size)
+        monkeypatch.setattr(constants, "MIN_VIDEO_UPLOAD_SIZE", 0)
+        if max_upload_size is not None:
+            monkeypatch.setattr(constants, "MAX_VIDEO_UPLOAD_SIZE", max_upload_size)
         finish_upload = uploader.Uploader.finish_upload
         finished: list[int] = []
 
@@ -328,6 +493,25 @@ class TestUploadHistory:
         assert self._upload(metadata, monkeypatch) == [1]
         assert self._video_recorded(metadata.filename)
 
+        assert self._upload(metadata, monkeypatch) == []
+
+    def test_resumes_with_the_pieces_of_at_most_the_max_size_not_uploaded(
+        self, tmp_path: Path, monkeypatch
+    ):
+        video = _write_video(tmp_path / "videos" / "video.mp4", _large_video())
+        metadata = types.VideoMetadata(
+            video, types.FileType.VIDEO, points=_points(range(1, 29))
+        )
+
+        assert self._upload(
+            metadata, monkeypatch, fail_piece=1, max_upload_size=200_000
+        ) == [0]
+        assert not self._video_recorded(metadata.filename)
+
+        assert self._upload(metadata, monkeypatch, max_upload_size=200_000) == [1]
+        assert self._video_recorded(metadata.filename)
+
+        # Nor uploaded whole once all its pieces are, without the limit
         assert self._upload(metadata, monkeypatch) == []
 
     def test_summary_counts_a_video_uploaded_in_pieces_once(

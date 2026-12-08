@@ -32,6 +32,7 @@ if sys.version_info >= (3, 11):
 else:
     from typing_extensions import Required
 
+import humanize
 import requests
 
 from . import (
@@ -271,6 +272,14 @@ class VideoUploader:
         # Therefore sort videos to make sure interrupted uploads are resumed as early as possible
         sorted_video_metadatas = sorted(video_metadatas, key=lambda m: m.filename)
 
+        max_size = constants.MAX_VIDEO_UPLOAD_SIZE
+        if video_metadatas and max_size != _max_video_upload_size():
+            LOG.warning(
+                "MAPILLARY_TOOLS_MAX_VIDEO_UPLOAD_SIZE (%s) is smaller than %s, which it is raised to, so that no video is uploaded in a great many pieces",
+                humanize.naturalsize(T.cast(int, max_size), binary=True),
+                humanize.naturalsize(constants.MIN_VIDEO_UPLOAD_SIZE, binary=True),
+            )
+
         for idx, video_metadata in enumerate(sorted_video_metadatas):
             progress: SequenceProgress = {
                 "total_sequence_count": len(sorted_video_metadatas),
@@ -287,7 +296,7 @@ class VideoUploader:
                 )
                 if len(part) >= 2
             ]
-            if 2 <= len(parts):
+            if 2 <= len(parts) or _larger_than_an_upload(video_metadata):
                 yield from cls._upload_video_in_pieces(
                     mly_uploader, video_metadata, parts, progress
                 )
@@ -327,11 +336,13 @@ class VideoUploader:
         progress: SequenceProgress,
     ) -> T.Generator[tuple[types.VideoMetadata, UploadResult], None, None]:
         """
-        Upload a video in pieces, one for each part of its track between gaps
-        (see types.VideoMetadata.track_gaps), each a sequence of its own: the
-        video from the sync sample before the first point of the part to the
+        Upload a video in pieces, each a sequence of its own: one for each
+        part of its track between gaps (see types.VideoMetadata.track_gaps),
+        and pieces of about equal length of a part, or of a video without
+        gaps, that would upload more than _max_video_upload_size(). A piece
+        is the video from the sync sample before its first point to the
         one after its last (see simple_mp4_builder.transform_mp4_cut()), with
-        the CAMM track of the part. Each piece reads its own samples of the
+        the CAMM track of its points. Each piece reads its own samples of the
         video only, and the video in the gaps is not uploaded.
 
         Upload the video whole, as one sequence, if it cannot be cut, or if
@@ -342,7 +353,6 @@ class VideoUploader:
         pieces (see UploadResult).
         """
         name = video_metadata.filename.name
-        keys = [_video_piece_key(part) for part in parts]
         # Yielded once the video is closed, so that it can be deleted once it
         # is uploaded (see upload.upload()), which no file open on Windows can
         last_result: UploadResult
@@ -350,28 +360,31 @@ class VideoUploader:
             try:
                 camm_info = cls.prepare_camm_info(video_metadata)
                 try:
-                    cuts = cls._cut_pieces(src_fp, name, camm_info, parts)
-                    if cuts is None:
+                    pieces = cls._cut_pieces(
+                        src_fp, name, camm_info, video_metadata.points, parts
+                    )
+                    if pieces is None:
                         whole = simple_mp4_builder.transform_mp4(
                             src_fp, camm_builder.camm_sample_generator2(camm_info)
                         )
                 except camm_builder.SampleDurationOverflowError as ex:
                     raise GPSPointsTooFarApartError(f"{name}: {ex}") from ex
-                if cuts is None:
+                if pieces is None:
                     last_result = UploadResult(
                         result=cls._upload_and_finish(mly_uploader, whole, progress)
                     )
             except Exception as ex:
                 last_result = UploadResult(error=ex)
-                cuts = None
+                pieces = None
 
-            if cuts is not None:
+            if pieces is not None:
+                keys = [_video_piece_key(part) for part, _ in pieces]
                 LOG.info(
-                    "%s: Uploading the video in %d pieces, one sequence for each part of its track between gaps",
+                    "%s: Uploading the video in %d pieces, one sequence for each",
                     name,
-                    len(cuts),
+                    len(pieces),
                 )
-                for piece_idx, cut in enumerate(cuts):
+                for piece_idx, (_, cut) in enumerate(pieces):
                     piece_progress: SequenceProgress = {
                         **progress,
                         "sequence_md5sum": upload_key(
@@ -389,7 +402,7 @@ class VideoUploader:
                         )
                     except Exception as ex:
                         last_result.error = ex
-                    if piece_idx + 1 < len(cuts):
+                    if piece_idx + 1 < len(pieces):
                         yield video_metadata, last_result
 
         yield video_metadata, last_result
@@ -400,35 +413,46 @@ class VideoUploader:
         src_fp: T.BinaryIO,
         name: str,
         camm_info: camm_parser.CAMMInfo,
+        points: T.Sequence[geo.Point],
         parts: T.Sequence[T.Sequence[geo.Point]],
-    ) -> list[simple_mp4_builder.MP4Cut] | None:
+    ) -> list[tuple[T.Sequence[geo.Point], simple_mp4_builder.MP4Cut]] | None:
         """
-        Cut the video into the pieces of its parts, with the measurements of
-        **camm_info** within each, or return None if it cannot be cut, or if
-        the pieces would upload more of it than all of it. The video is then
-        uploaded whole, as it would be without gaps, also where cutting it
-        fails in a way that it should not
+        Cut the video into its pieces, each with its points and the
+        measurements of **camm_info** within them: one for each of its
+        **parts** between gaps, if there are 2 or more, and pieces of about
+        equal length of those, or of the whole track (**points**), that would
+        upload more than _max_video_upload_size().
+
+        Return None to upload the video whole, as one sequence: if its upload
+        is no larger than that and it has fewer than 2 parts, or if its sync
+        samples are so far apart that the pieces between the gaps would
+        upload more of it than all of it; or if it cannot be cut at the gaps,
+        also where cutting it fails in a way that it should not, or not into
+        smaller pieces
         """
-        cuts: list[simple_mp4_builder.MP4Cut] = []
+        max_size = _max_video_upload_size()
+        header: simple_mp4_builder.MP4Header
+
+        def cut(part: T.Sequence[geo.Point]) -> simple_mp4_builder.MP4Cut:
+            start, end = part[0].time, part[-1].time
+            part_camm_info = _camm_info_between(camm_info, start, end)
+
+            def sample_generator_factory(cut_start: float):
+                return camm_builder.camm_sample_generator2(
+                    _shift_camm_info(part_camm_info, -cut_start)
+                )
+
+            return simple_mp4_builder.transform_mp4_cut(
+                src_fp, header, start, end, sample_generator_factory
+            )
+
+        pieces: list[tuple[T.Sequence[geo.Point], simple_mp4_builder.MP4Cut]]
+        pieces = []
         try:
             header = simple_mp4_builder.MP4Header.read(src_fp)
             whole = simple_mp4_builder.transform_mp4_cut(src_fp, header, 0, math.inf)
-            for part in parts:
-                start, end = part[0].time, part[-1].time
-                part_camm_info = _camm_info_between(camm_info, start, end)
-
-                def sample_generator_factory(
-                    cut_start: float, part_camm_info=part_camm_info
-                ):
-                    return camm_builder.camm_sample_generator2(
-                        _shift_camm_info(part_camm_info, -cut_start)
-                    )
-
-                cuts.append(
-                    simple_mp4_builder.transform_mp4_cut(
-                        src_fp, header, start, end, sample_generator_factory
-                    )
-                )
+            if 2 <= len(parts):
+                pieces = [(part, cut(part)) for part in parts]
         except camm_builder.SampleDurationOverflowError:
             # The whole video has the points of the pieces
             raise
@@ -436,25 +460,107 @@ class VideoUploader:
             LOG.warning(
                 "%s: Uploading the video whole, as one sequence: it cannot be cut at the gaps of its track: %s",
                 name,
-                ex
-                if isinstance(ex, simple_mp4_builder.MP4CutError)
-                else f"{type(ex).__name__}: {ex}",
+                _cut_error(ex),
             )
             return None
 
-        # The pieces overlap where the sync samples of the video are further
-        # apart than the gaps are long
-        whole_duration = whole.end - whole.start
-        pieces_duration = sum(cut.end - cut.start for cut in cuts)
-        if whole_duration < pieces_duration:
-            LOG.warning(
-                "%s: Uploading the video whole, as one sequence: its sync samples are so far apart that its pieces between the gaps of its track would upload %.1f seconds of it, more than all of it (%.1f seconds)",
-                name,
-                pieces_duration,
-                whole_duration,
-            )
+        if pieces:
+            # The pieces overlap where the sync samples of the video are
+            # further apart than the gaps are long
+            whole_duration = whole.end - whole.start
+            pieces_duration = sum(c.end - c.start for _, c in pieces)
+            if whole_duration < pieces_duration:
+                LOG.warning(
+                    "%s: Uploading the video whole, as one sequence: its sync samples are so far apart that its pieces between the gaps of its track would upload %.1f seconds of it, more than all of it (%.1f seconds)",
+                    name,
+                    pieces_duration,
+                    whole_duration,
+                )
+                pieces = []
+
+        if max_size is None:
+            return pieces or None
+        if not pieces:
+            if _stream_size(whole.stream) <= max_size:
+                return None
+            track = sorted(points, key=lambda p: p.time)
+            if len(track) < 2:
+                return None
+            try:
+                pieces = [(track, cut(track))]
+            except camm_builder.SampleDurationOverflowError:
+                raise
+            except Exception as ex:
+                LOG.warning(
+                    "%s: Uploading the video whole, as one sequence, although it is larger than %s: it cannot be cut: %s",
+                    name,
+                    humanize.naturalsize(max_size, binary=True),
+                    _cut_error(ex),
+                )
+                return None
+
+        pieces = [
+            smaller
+            for part, part_cut in pieces
+            for smaller in cls._split_piece(name, cut, part, part_cut, max_size)
+        ]
+        # The piece of the whole track, kept whole
+        if len(pieces) < 2:
             return None
-        return cuts
+        return pieces
+
+    @classmethod
+    def _split_piece(
+        cls,
+        name: str,
+        cut: T.Callable[[T.Sequence[geo.Point]], simple_mp4_builder.MP4Cut],
+        part: T.Sequence[geo.Point],
+        part_cut: simple_mp4_builder.MP4Cut,
+        max_size: int,
+    ) -> list[tuple[T.Sequence[geo.Point], simple_mp4_builder.MP4Cut]]:
+        """
+        Split the piece of a part of the track that would upload more than
+        **max_size** into pieces of about equal length that would not, each
+        cut with **cut**. Keep a piece whole, with a warning, where it cannot
+        be split, such as a part of 3 points or fewer, or where its sync
+        samples are so far apart that its pieces would upload a tenth more
+        than it, or more. The video between the last point of a piece and the
+        first of the next one may be in neither
+        """
+        size = _stream_size(part_cut.stream)
+        if size <= max_size:
+            return [(part, part_cut)]
+
+        smaller_parts = _split_part(part, math.ceil(size / max_size))
+        if 2 <= len(smaller_parts):
+            try:
+                smaller_cuts = [cut(p) for p in smaller_parts]
+            except camm_builder.SampleDurationOverflowError:
+                raise
+            except Exception as ex:
+                reason = f"it cannot be cut: {_cut_error(ex)}"
+            else:
+                smaller_size = sum(_stream_size(c.stream) for c in smaller_cuts)
+                if smaller_size <= size * 1.1:
+                    return [
+                        smaller
+                        for p, c in zip(smaller_parts, smaller_cuts)
+                        for smaller in cls._split_piece(name, cut, p, c, max_size)
+                    ]
+                reason = f"its sync samples are so far apart that its pieces would upload {humanize.naturalsize(smaller_size, binary=True)}"
+        else:
+            reason = "its points cannot be split into pieces of 2 points or more"
+
+        LOG.warning(
+            "%s: Uploading %s of the video, from %.1f to %.1f seconds, as one sequence, although it is larger than %s: %s",
+            name,
+            humanize.naturalsize(size, binary=True),
+            part[0].time,
+            part[-1].time,
+            humanize.naturalsize(max_size, binary=True),
+            reason,
+        )
+        return [(part, part_cut)]
 
     @classmethod
     @contextmanager
@@ -539,6 +645,90 @@ class VideoUploader:
                     camm_info.magn = gopro_info.magn or []
 
         return camm_info
+
+
+def _max_video_upload_size() -> int | None:
+    """
+    The largest upload of a video as one sequence (None for no limit):
+    constants.MAX_VIDEO_UPLOAD_SIZE, or constants.MIN_VIDEO_UPLOAD_SIZE if
+    it is smaller, such as 0
+    """
+    max_size = constants.MAX_VIDEO_UPLOAD_SIZE
+    if max_size is None:
+        return None
+    return max(max_size, constants.MIN_VIDEO_UPLOAD_SIZE)
+
+
+def _larger_than_an_upload(video_metadata: types.VideoMetadata) -> bool:
+    """
+    Whether the video file is larger than _max_video_upload_size(), so
+    that its upload may need to be in pieces: its upload leaves out some
+    of its tracks, such as audio, and may be smaller
+    """
+    max_size = _max_video_upload_size()
+    if max_size is None:
+        return False
+    try:
+        size = (
+            utils.get_file_size(video_metadata.filename)
+            if video_metadata.filesize is None
+            else video_metadata.filesize
+        )
+    except OSError:
+        # Fails where the video is uploaded whole
+        return False
+    return max_size < size
+
+
+def _split_part(part: T.Sequence[geo.Point], count: int) -> list[T.Sequence[geo.Point]]:
+    """
+    Split a part of a track (in time order) at its points into up to
+    **count** parts of about equal duration, each of 2 points or more
+
+    >>> p = lambda t: geo.Point(time=t, lat=0, lon=0, alt=None, angle=None)
+    >>> [[q.time for q in s] for s in _split_part([p(t) for t in range(7)], 2)]
+    [[0, 1, 2], [3, 4, 5, 6]]
+    >>> [[q.time for q in s] for s in _split_part([p(t) for t in range(9)], 3)]
+    [[0, 1, 2], [3, 4, 5], [6, 7, 8]]
+    >>> [[q.time for q in s] for s in _split_part([p(0), p(1), p(2), p(9), p(10)], 3)]
+    [[0, 1, 2], [9, 10]]
+    >>> [[q.time for q in s] for s in _split_part([p(0), p(1), p(10)], 2)]
+    [[0, 1, 10]]
+    """
+    start, end = part[0].time, part[-1].time
+
+    def boundary(idx: int) -> float:
+        return start + (end - start) * idx / count
+
+    smaller_parts: list[list[geo.Point]] = [[]]
+    boundary_idx = 1
+    for point in part:
+        if (
+            boundary_idx < count
+            and boundary(boundary_idx) <= point.time
+            and 2 <= len(smaller_parts[-1])
+        ):
+            smaller_parts.append([])
+            while boundary_idx < count and boundary(boundary_idx) <= point.time:
+                boundary_idx += 1
+        smaller_parts[-1].append(point)
+    if 2 <= len(smaller_parts) and len(smaller_parts[-1]) < 2:
+        smaller_parts[-2].extend(smaller_parts.pop())
+    return list(smaller_parts)
+
+
+def _stream_size(stream: io.IOBase) -> int:
+    """The size of a stream, which is left at its start"""
+    size = stream.seek(0, io.SEEK_END)
+    stream.seek(0, io.SEEK_SET)
+    return size
+
+
+def _cut_error(ex: Exception) -> str:
+    """Why a video cannot be cut, as a warning says it"""
+    if isinstance(ex, simple_mp4_builder.MP4CutError):
+        return str(ex)
+    return f"{type(ex).__name__}: {ex}"
 
 
 def _video_piece_key(part: T.Sequence[geo.Point]) -> str:
