@@ -445,6 +445,11 @@ Gotchas:
 - An import path that is gone, such as a file deleted or moved since `process`, is skipped with an error, and
   the files of the others are uploaded. The upload summary counts the import paths skipped. The command stops
   (exit code 3) only when none of them is found.
+- With `MAPILLARY_TOOLS_MAX_VIDEO_UPLOAD_SIZE` set (it is not by default), a video whose upload would be larger is
+  uploaded in pieces of about equal length, one sequence for each, cut at its keyframes from its first GPS point to its
+  last, without re-encoding it; so is a part of its track between gaps (see [GPX and NMEA tracks](#gpx-and-nmea-tracks)).
+  A video that cannot be cut, or whose keyframes are so far apart that its pieces would upload a tenth more than it, is
+  uploaded whole, with a warning.
 - Uploading a folder of zip files also needs a description file: pass the one of the zipped images with
   `--desc_path`.
 - `--delete_after_upload` deletes each image, video and zip file once Mapillary has confirmed that its upload
@@ -657,6 +662,7 @@ in the user data folder (or `MAPILLARY_TOOLS_EXIFTOOL_INSTALL_DIR`) and prints t
 | `MAPILLARY_TOOLS_MAX_GPX_GAP_SECONDS`      | 3600                          | The longest gap in a GPX or NMEA track that files can be placed in, and how far from the rest of a track ExifTool points can be. |
 | `MAPILLARY_TOOLS_MAX_GPX_SEGMENT_GAP_SECONDS` | 5                         | The longest time between two segments of a GPX track inside a video that `process` keeps no gap for. |
 | `MAPILLARY_UPLOAD_HISTORY_PATH`            | in the user data folder       | Where the upload history is kept.                            |
+| `MAPILLARY_TOOLS_MAX_VIDEO_UPLOAD_SIZE`    | `INF`                         | The largest upload of a video as one sequence: a larger one is uploaded in pieces (see [`upload`](#upload)). A size with a unit, `B`, `K`, `M` or `G` (powers of 1024), such as `32G`, of at least `1G`: a smaller one is raised to it, with a warning. `INF` for no limit. |
 | `MAPILLARY_TOOLS_MAX_SEQUENCE_LENGTH`      | 1000                          | The most images in a sequence.                               |
 | `MAPILLARY_TOOLS_MAX_CAPTURE_SPEED_KMH`    | 400                           | The fastest average speed that passes the speed check.       |
 | `MAPILLARY_TOOLS_IMAGE_DESCRIPTION_FILENAME` | `mapillary_image_description.json` | The default name of the description file.            |

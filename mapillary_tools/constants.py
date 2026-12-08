@@ -202,6 +202,17 @@ MAX_IMAGE_UPLOAD_WORKERS: int = int(
 # but it affects the responsiveness of the upload progress bar
 UPLOAD_CHUNK_SIZE_MB: float = float(os.getenv(_ENV_PREFIX + "UPLOAD_CHUNK_SIZE_MB", 2))
 MAX_UPLOAD_RETRIES: int = int(os.getenv(_ENV_PREFIX + "MAX_UPLOAD_RETRIES", 200))
+# The largest upload of a video as one sequence, None (INF, the default) for
+# no limit. A larger video, or part of its track between gaps, is uploaded in
+# pieces of about equal length, each a sequence of its own (see
+# uploader.VideoUploader)
+MAX_VIDEO_UPLOAD_SIZE: int | None = _parse_filesize(
+    os.getenv(_ENV_PREFIX + "MAX_VIDEO_UPLOAD_SIZE", "INF")
+)
+# The smallest MAX_VIDEO_UPLOAD_SIZE: a smaller one is raised to it (see
+# uploader.VideoUploader), so that no video is cut into a great many pieces,
+# each a sequence of its own, and each planned by reading all of its samples
+MIN_VIDEO_UPLOAD_SIZE: int = 1024 * 1024 * 1024
 MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN: bool = _yes_or_no(
     os.getenv("MAPILLARY__ENABLE_UPLOAD_HISTORY_FOR_DRY_RUN", "NO")
 )
