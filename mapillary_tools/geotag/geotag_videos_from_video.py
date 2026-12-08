@@ -24,14 +24,21 @@ class GeotagVideosFromVideo(GeotagVideosFromGeneric):
         self,
         filetypes: set[FileType] | None = None,
         num_processes: int | None = None,
+        # --video_duration_ratio, for the tracks that it paces (see
+        # CAMMVideoExtractor)
+        duration_ratio: float = 1.0,
     ):
         super().__init__(num_processes=num_processes)
         self.filetypes = filetypes
+        self.duration_ratio = duration_ratio
 
     @override
     def _generate_video_extractors(
         self, video_paths: T.Sequence[Path]
     ) -> T.Sequence[NativeVideoExtractor]:
         return [
-            NativeVideoExtractor(path, filetypes=self.filetypes) for path in video_paths
+            NativeVideoExtractor(
+                path, filetypes=self.filetypes, duration_ratio=self.duration_ratio
+            )
+            for path in video_paths
         ]

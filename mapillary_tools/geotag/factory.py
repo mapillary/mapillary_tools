@@ -1002,7 +1002,11 @@ def _build_video_geotag(option: SourceOption) -> base.GeotagVideosFromGeneric | 
     """
     if option.source is SourceType.NATIVE:
         return geotag_videos_from_video.GeotagVideosFromVideo(
-            num_processes=option.num_processes, filetypes=option.filetypes
+            num_processes=option.num_processes,
+            filetypes=option.filetypes,
+            duration_ratio=(
+                1.0 if option.video_sync is None else option.video_sync.duration_ratio
+            ),
         )
 
     if option.source is SourceType.EXIFTOOL_RUNTIME:

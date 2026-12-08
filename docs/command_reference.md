@@ -362,7 +362,8 @@ How a track is lined up with a video:
   timestamps) `--video_duration_ratio`: the seconds of capture per second of video, such as 60 for one frame
   every 2 seconds played at 30 frames per second. It paces the capture times of the frames, in interval and in
   distance sampling, and for a camera that stamps its creation time at the end of the recording, it places the
-  start that many times the video's duration before it.
+  start that many times the video's duration before it. A Ricoh Theta X dates the first of its GPS positions by
+  the GPS time of its fix, which places the start, and the ratio paces the rest.
 
 ### ExifTool
 

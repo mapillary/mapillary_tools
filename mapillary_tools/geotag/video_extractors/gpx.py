@@ -1095,13 +1095,17 @@ class GPXVideoExtractor(BaseVideoExtractor):
         Extract the video metadata, and whether its GPS was rejected as noise
         """
         try:
-            return NativeVideoExtractor(self.video_path).extract(), False
+            return NativeVideoExtractor(
+                self.video_path, duration_ratio=self._duration_ratio()
+            ).extract(), False
         except exceptions.MapillaryGPSNoiseError:
             # The GPX replaces the video's own GPS, which is then only needed
             # for make/model and a clock to sync against. Noisy points are
             # never published
             metadata = NativeVideoExtractor(
-                self.video_path, filter_noisy_points=False
+                self.video_path,
+                filter_noisy_points=False,
+                duration_ratio=self._duration_ratio(),
             ).extract()
             return metadata, True
 

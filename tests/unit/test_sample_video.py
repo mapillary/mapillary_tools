@@ -28,6 +28,7 @@ from mapillary_tools import (
     sample_video,
     telemetry,
 )
+from mapillary_tools.camm import camm_parser
 from mapillary_tools.geotag.options import (
     InterpolationOption,
     SourceOption,
@@ -35,6 +36,7 @@ from mapillary_tools.geotag.options import (
     VideoSyncOption,
 )
 from mapillary_tools.geotag.video_extractors import gpx as gpx_extractor
+from mapillary_tools.geotag.video_extractors.native import CAMMVideoExtractor
 from mapillary_tools.mp4 import construct_mp4_parser as cparser, mp4_sample_parser
 from mapillary_tools.serializer import description
 from mapillary_tools.types import describe_error_metadata, FileType, VideoMetadata
@@ -312,7 +314,7 @@ def test_sample_video_from_gps_clock(tmpdir: py.path.local, setup_mock, monkeypa
     monkeypatch.setattr(
         sample_video,
         "NativeVideoExtractor",
-        lambda video_path: mock.Mock(
+        lambda video_path, **kwargs: mock.Mock(
             extract=lambda: VideoMetadata(
                 filename=video_path,
                 filetype=FileType.BLACKVUE,
@@ -347,7 +349,7 @@ def test_sample_video_when_telemetry_fails(
     monkeypatch.setattr(
         sample_video,
         "NativeVideoExtractor",
-        lambda video_path: mock.Mock(extract=raise_type_error),
+        lambda video_path, **kwargs: mock.Mock(extract=raise_type_error),
     )
 
     with caplog.at_level(logging.WARNING, logger=sample_video.LOG.name):
@@ -395,7 +397,7 @@ class TestSampleTimelapseByInterval:
         monkeypatch.setattr(
             sample_video,
             "NativeVideoExtractor",
-            lambda video_path: mock.Mock(
+            lambda video_path, **kwargs: mock.Mock(
                 extract=lambda: VideoMetadata(
                     filename=video_path,
                     filetype=FileType.GOPRO,
@@ -443,6 +445,66 @@ class TestSampleTimelapseByInterval:
             )
             for sample in sorted(samples)
         ]
+
+    def _mock_theta_telemetry(self, monkeypatch) -> None:
+        """
+        A Ricoh Theta track: positions without timestamps, one per second of
+        video from 0.5 s, the first of them dated by the GPS fix at
+        GPS_START_TIME, read as CAMMVideoExtractor reads them at the duration
+        ratio it is given
+        """
+        fix = camm_parser.RMKNGPSFix(
+            unix_time=self.GPS_START_TIME.timestamp(), lat=40.0, lon=-74.0
+        )
+        mini_gps = [
+            geo.Point(
+                time=0.5 + i, lat=40.0 + i * 0.001, lon=-74.0, alt=None, angle=None
+            )
+            for i in range(70)
+        ]
+
+        def _extractor(video_path, duration_ratio=1.0, **kwargs):
+            points = CAMMVideoExtractor._timestamp_mini_gps(
+                mini_gps, fix, duration_ratio
+            )
+            return mock.Mock(
+                extract=lambda: VideoMetadata(
+                    filename=video_path,
+                    filetype=FileType.CAMM,
+                    points=T.cast(T.List[geo.Point], points),
+                )
+            )
+
+        monkeypatch.setattr(sample_video, "NativeVideoExtractor", _extractor)
+
+    def test_a_theta_timelapse_runs_at_the_duration_ratio_from_its_gps_fix(
+        self, tmpdir, setup_mock, monkeypatch, caplog
+    ):
+        """
+        The GPS fix of a Ricoh Theta dates the first point of its track only,
+        so --video_duration_ratio paces the track from it
+        """
+        self._mock_theta_telemetry(monkeypatch)
+
+        with caplog.at_level(logging.WARNING):
+            capture_times = self._capture_times(
+                self._sample(tmpdir, video_duration_ratio=10)
+            )
+
+        # The first point is 0.5 s into the video, and 5 s into the recording
+        assert len(capture_times) > 2
+        assert capture_times == [-5.0 + 20.0 * idx for idx in range(len(capture_times))]
+        assert "Ignoring --video_duration_ratio" not in caplog.text
+
+    def test_a_theta_video_runs_at_1x_from_its_gps_fix(
+        self, tmpdir, setup_mock, monkeypatch
+    ):
+        self._mock_theta_telemetry(monkeypatch)
+
+        capture_times = self._capture_times(self._sample(tmpdir))
+
+        assert len(capture_times) > 2
+        assert capture_times == [-0.5 + 2.0 * idx for idx in range(len(capture_times))]
 
     def test_capture_times_follow_the_gps_clock_without_a_stale_timestamp(
         self, tmpdir, setup_mock, monkeypatch
@@ -622,7 +684,7 @@ class TestLocateIntervalSamples:
         monkeypatch.setattr(
             sample_video,
             "NativeVideoExtractor",
-            lambda video_path: mock.Mock(
+            lambda video_path, **kwargs: mock.Mock(
                 extract=lambda: self._video_metadata(video_path, clock_points)
             ),
         )
@@ -969,7 +1031,7 @@ class TestSampleNoisyTimelapseByInterval:
         monkeypatch.setattr(
             sample_video,
             "NativeVideoExtractor",
-            lambda video_path: mock.Mock(extract=reject_as_noise),
+            lambda video_path, **kwargs: mock.Mock(extract=reject_as_noise),
         )
         monkeypatch.setattr(
             sample_video.GPXVideoExtractor,
@@ -2543,6 +2605,67 @@ class TestSampleVideoDistanceIntegration:
         assert capture_times == [
             start_time + datetime.timedelta(seconds=10 * idx) for idx in range(10)
         ]
+
+    def test_theta_timelapse_runs_at_the_duration_ratio_from_its_gps_fix(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        """
+        The GPS fix of a Ricoh Theta dates the first point of its track only,
+        and the track is read at the --video_duration_ratio that sampling gives
+        the factory (see CAMMVideoExtractor), so the frames run at that ratio
+        from the fix
+        """
+        video_dir = tmp_path / "videos"
+        video_dir.mkdir()
+        video_file = video_dir / "test.mp4"
+        video_file.touch()
+        output_dir = tmp_path / "output"
+
+        gps_start_time = datetime.datetime(
+            2021, 8, 10, 6, 38, 6, tzinfo=datetime.timezone.utc
+        )
+        mini_gps = _make_gps_points(10, time_step=1.0)
+        fix = camm_parser.RMKNGPSFix(
+            unix_time=gps_start_time.timestamp(),
+            lat=mini_gps[0].lat,
+            lon=mini_gps[0].lon,
+        )
+
+        def fake_process(paths, options, sources=None):
+            if sources is not None:
+                sources[paths[0]] = options[0]
+            points = CAMMVideoExtractor._timestamp_mini_gps(
+                mini_gps, fix, options[0].video_sync.duration_ratio
+            )
+            assert points is not None
+            return [
+                VideoMetadata(filename=paths[0], filetype=FileType.CAMM, points=points)
+            ]
+
+        mocks = self._setup_mocks(tmp_path, video_file)
+        with (
+            mocks["patches"]["ffmpeg_cls"],
+            mock.patch(
+                "mapillary_tools.sample_video.factory.process",
+                side_effect=fake_process,
+            ),
+            mocks["patches"]["moov_parse"],
+            caplog.at_level(logging.WARNING),
+        ):
+            sample_video.sample_video(
+                video_import_path=video_file,
+                import_path=output_dir,
+                video_sample_distance=0.0,
+                video_duration_ratio=10,
+            )
+
+        frames = sorted((output_dir / "test.mp4").glob("*.jpg"))
+        assert [
+            exif_read.ExifRead(frame).extract_capture_time() for frame in frames
+        ] == [
+            gps_start_time + datetime.timedelta(seconds=10 * idx) for idx in range(10)
+        ]
+        assert "Ignoring --video_duration_ratio" not in caplog.text
 
     def test_timestamps_from_gps_clock(self, tmp_path: Path) -> None:
         """Frames at points with their own timestamp do not need the creation time."""

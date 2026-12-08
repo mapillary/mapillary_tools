@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import logging
+import math
 import os
 import re
 import shutil
@@ -587,12 +588,20 @@ def _gps_clock_start_time(
     )
 
 
-def _read_telemetry(video_path: Path) -> T.Sequence[geo.Point]:
+def _read_telemetry(
+    video_path: Path, duration_ratio: float = 1.0
+) -> T.Sequence[geo.Point]:
     """
-    Read the GPS points of the video's own telemetry, or none if it has none
+    Read the GPS points of the video's own telemetry, or none if it has none,
+    with the tracks that **duration_ratio** (--video_duration_ratio) paces
+    paced by it (see CAMMVideoExtractor)
     """
     try:
-        return NativeVideoExtractor(video_path).extract().points
+        return (
+            NativeVideoExtractor(video_path, duration_ratio=duration_ratio)
+            .extract()
+            .points
+        )
     except exceptions.MapillaryDescriptionError as ex:
         LOG.debug("No video telemetry to read the clock from: %s", ex)
     except Exception as ex:
@@ -605,6 +614,17 @@ def _read_telemetry(video_path: Path) -> T.Sequence[geo.Point]:
             exc_info=LOG.isEnabledFor(logging.DEBUG),
         )
     return []
+
+
+def _clock_ignores_the_duration_ratio(clock: VideoClock, duration_ratio: float) -> bool:
+    """
+    Whether a GPS clock overrides --video_duration_ratio: unless the ratio is
+    the default, or the clock runs at it, as that of a Ricoh Theta track does,
+    which its GPS fix dates only at the start (see CAMMVideoExtractor)
+    """
+    return duration_ratio != 1.0 and not math.isclose(
+        clock.rate, duration_ratio, rel_tol=1e-6
+    )
 
 
 def _telemetry_clock(
@@ -973,7 +993,7 @@ def _sample_single_video_by_interval(
 ) -> None:
     ffmpeg = ffmpeglib.FFMPEG(constants.FFMPEG_PATH, constants.FFPROBE_PATH)
 
-    telemetry_points = _read_telemetry(video_path)
+    telemetry_points = _read_telemetry(video_path, duration_ratio)
 
     # Frames are stamped with their capture times, which a timelapse packs
     # several seconds of into each second of video: by the video's own GPS
@@ -989,7 +1009,7 @@ def _sample_single_video_by_interval(
         rate = duration_ratio
     else:
         rate = clock.rate
-        if duration_ratio != 1.0:
+        if _clock_ignores_the_duration_ratio(clock, duration_ratio):
             LOG.warning(
                 "Ignoring --video_duration_ratio %g for %s, whose own GPS clock runs at %.3gx",
                 duration_ratio,
@@ -1662,7 +1682,7 @@ def _warn_of_options_the_clock_overrides(
     if clock is None:
         return
 
-    if duration_ratio != 1.0:
+    if _clock_ignores_the_duration_ratio(clock, duration_ratio):
         LOG.warning(
             "Ignoring --video_duration_ratio %g for %s, whose own GPS clock runs at %.3gx",
             duration_ratio,
