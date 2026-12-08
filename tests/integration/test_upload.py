@@ -3,9 +3,18 @@
 # This source code is licensed under the BSD license found in the
 # LICENSE file in the root directory of this source tree.
 
+import contextlib
 import datetime
 import json
+import os
+import shlex
+import signal
+import socket
 import subprocess
+import sys
+import threading
+import time
+import typing as T
 from pathlib import Path
 
 import py.path
@@ -15,13 +24,16 @@ from mapillary_tools.geotag.video_extractors.native import NativeVideoExtractor
 
 from .fixtures import (
     assert_contains_image_descs,
+    EXECUTABLE,
     extract_all_uploaded_descs,
+    run_command,
     run_process_and_upload_for_descs,
     run_process_for_descs,
     run_upload,
     setup_config,
     setup_data,
     setup_upload,
+    USERNAME,
 )
 
 
@@ -211,3 +223,128 @@ def test_upload_skips_files_deleted_after_process(
     # The error names both
     assert str(video_without_gps) in ex.value.stderr
     assert str(deleted_image) in ex.value.stderr
+
+
+@contextlib.contextmanager
+def _local_server(hold: bool) -> T.Iterator[T.Tuple[str, threading.Event]]:
+    """
+    A server that closes every connection at once, as a proxy that rejects
+    them does, or with hold, keeps every connection open without answering,
+    as a server that stopped responding does. Yields its URL, and an event
+    set once it has accepted a connection
+    """
+    stop = threading.Event()
+    connected = threading.Event()
+    held: list[socket.socket] = []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(0.1)
+
+        def _serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except socket.timeout:
+                    continue
+                connected.set()
+                if hold:
+                    held.append(conn)
+                else:
+                    conn.close()
+
+        thread = threading.Thread(target=_serve, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.getsockname()[1]}", connected
+        finally:
+            stop.set()
+            thread.join()
+            for conn in held:
+                conn.close()
+
+
+def _upload_and_press_ctrl_c(
+    images: py.path.local, url: str, ready: T.Optional[threading.Event] = None
+) -> None:
+    """
+    Upload the images to url, press Ctrl+C once ready is set, or else once
+    the upload logs a retry, and assert that one Ctrl+C stops the upload
+    """
+    proc = subprocess.Popen(
+        [*shlex.split(EXECUTABLE), "upload", str(images), "--user_name", USERNAME],
+        env={
+            **os.environ,
+            "MAPILLARY_UPLOAD_ENDPOINT": f"{url}/mapillary_public_uploads",
+            "MAPILLARY_GRAPH_API_ENDPOINT": url,
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert proc.stdout is not None
+    lines: list[str] = []
+    retrying = threading.Event()
+    if ready is None:
+        ready = retrying
+
+    def _read(stdout):
+        for line in stdout:
+            lines.append(line)
+            if "Retrying in" in line:
+                retrying.set()
+
+    reader = threading.Thread(target=_read, args=(proc.stdout,), daemon=True)
+    reader.start()
+
+    try:
+        deadline = time.monotonic() + 60
+        while not ready.wait(0.1):
+            if proc.poll() is not None or deadline < time.monotonic():
+                break
+        if ready.is_set():
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+    finally:
+        running = proc.poll() is None
+        if running:
+            proc.kill()
+            proc.wait()
+
+    reader.join(10)
+    output = "".join(lines)
+    assert ready.is_set(), f"Never ready for Ctrl+C:\n{output}"
+    assert not running, f"Still running 10 seconds after Ctrl+C:\n{output}"
+    assert proc.returncode == 130, output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT is POSIX only")
+@pytest.mark.usefixtures("setup_config", "setup_upload")
+def test_upload_stops_on_ctrl_c_while_retrying(setup_data: py.path.local):
+    """
+    One Ctrl+C stops an image upload that waits to retry, as it does when the
+    upload service cannot be reached
+    """
+    images = setup_data.join("images")
+    run_command([str(images)], "process")
+
+    # Not a closed port: on some systems (such as the macOS runners) a
+    # connection to one hangs until it times out instead of being refused
+    with _local_server(hold=False) as (url, _):
+        _upload_and_press_ctrl_c(images, url)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT is POSIX only")
+@pytest.mark.usefixtures("setup_config", "setup_upload")
+def test_upload_stops_on_ctrl_c_in_a_request_that_hangs(setup_data: py.path.local):
+    """
+    One Ctrl+C stops an image upload in a request that gets no answer, which
+    would take a minute to time out
+    """
+    images = setup_data.join("images")
+    run_command([str(images)], "process")
+
+    with _local_server(hold=True) as (url, connected):
+        # Ctrl+C once a worker is in the request
+        _upload_and_press_ctrl_c(images, url, ready=connected)
