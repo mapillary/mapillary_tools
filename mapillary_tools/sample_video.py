@@ -679,7 +679,7 @@ def _is_end_stamping_camera(video_path: Path, probe: ffmpeglib.Probe) -> bool:
 
 
 def _creation_time_to_start_time(
-    video_path: Path, probe: ffmpeglib.Probe
+    video_path: Path, probe: ffmpeglib.Probe, duration_ratio: float = 1.0
 ) -> datetime.datetime | None:
     """
     Determine the wall clock time at which a video started recording from the
@@ -692,6 +692,10 @@ def _creation_time_to_start_time(
     metadata says which, so look for evidence: a camera known to stamp the end,
     or a time in the file name that matches only one of the two. Without any,
     assume the start and warn about the alternative.
+
+    The end of a timelapse is as many seconds after its start as it took to
+    record, which is **duration_ratio** (--video_duration_ratio) times as long
+    as the video plays.
     """
     creation_time = probe.probe_video_creation_time()
     if creation_time is None:
@@ -706,7 +710,11 @@ def _creation_time_to_start_time(
         )
         return creation_time
 
-    start_time_if_end_stamped = creation_time - datetime.timedelta(seconds=duration)
+    # The seconds it took to record the video
+    recording_seconds = duration * duration_ratio
+    start_time_if_end_stamped = creation_time - datetime.timedelta(
+        seconds=recording_seconds
+    )
 
     if _is_end_stamping_camera(video_path, probe):
         return start_time_if_end_stamped
@@ -728,7 +736,7 @@ def _creation_time_to_start_time(
         "specify --video_start_time %s to use that",
         creation_time,
         video_path.name,
-        duration,
+        recording_seconds,
         build_capture_time(start_time_if_end_stamped),
     )
     return creation_time
@@ -738,6 +746,7 @@ def _extract_video_start_time(
     video_path: Path,
     probe: ffmpeglib.Probe,
     telemetry_points: T.Sequence[geo.Point],
+    duration_ratio: float = 1.0,
 ) -> datetime.datetime | None:
     """
     Determine the wall clock time at which a video started recording.
@@ -748,13 +757,14 @@ def _extract_video_start_time(
     back to the creation time when there is no telemetry to sync against. It
     then only labels the samples: their positions come from the video's own
     GPS, and a GPX or NMEA track that geotags them places them by its own start
-    instead (see _track_file_start_time).
+    instead (see _track_file_start_time). The creation time of a timelapse is
+    read at **duration_ratio** (--video_duration_ratio).
     """
     start_time = _gps_clock_start_time(telemetry_points)
     if start_time is not None:
         return start_time
 
-    return _creation_time_to_start_time(video_path, probe)
+    return _creation_time_to_start_time(video_path, probe, duration_ratio)
 
 
 # The sources that place a track file on a video, by the extractor that reads it
@@ -1004,7 +1014,7 @@ def _sample_single_video_by_interval(
     elif start_time is None:
         start_time = _track_file_start_time(
             video_path, geotag_options, video_sync
-        ) or _extract_video_start_time(video_path, probe, telemetry_points)
+        ) or _extract_video_start_time(video_path, probe, telemetry_points, rate)
         if start_time is None:
             raise exceptions.MapillaryVideoError(
                 f"Unable to extract video start time from {video_path}"
@@ -1800,7 +1810,7 @@ def _sample_single_video_by_distance(
     ):
         start_time = _gps_clock_start_time(video_metadata.points)
         if start_time is None:
-            start_time = _creation_time_to_start_time(video_path, probe)
+            start_time = _creation_time_to_start_time(video_path, probe, duration_ratio)
         if start_time is None:
             raise exceptions.MapillaryVideoError(
                 f"Unable to extract video start time from {video_path}"
@@ -1856,8 +1866,12 @@ def _sample_single_video_by_distance(
                     gps_unix_time, tz=datetime.timezone.utc
                 )
             else:
+                # Without a GPS clock, a timelapse is paced by
+                # --video_duration_ratio, as interval samples are
                 assert start_time is not None
-                timestamp = start_time + datetime.timedelta(seconds=interp.time)
+                timestamp = start_time + datetime.timedelta(
+                    seconds=interp.time * duration_ratio
+                )
             exif_edit = ExifEdit(sample_paths[0])
             exif_edit.add_date_time_original(timestamp)
             exif_edit.add_gps_datetime(timestamp)

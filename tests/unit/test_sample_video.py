@@ -539,6 +539,36 @@ class TestSampleTimelapseByInterval:
             seconds_per_sample=10,
         )
 
+    def test_the_duration_ratio_places_the_start_of_an_end_stamping_camera(
+        self, tmpdir, setup_mock
+    ):
+        """
+        A camera that stamps the creation time at the end of the recording
+        stamps a timelapse as long after its start as it took to record
+        """
+        probe = json.loads(
+            _PWD.joinpath("data/mock_sample_video/videos/hello.mp4").read_text()
+        )
+        probe["format"]["tags"].update(make="RICOH", model="RICOH THETA X")
+        video_dir = tmpdir.mkdir("videos")
+        video_dir.join("hello.mp4").write(json.dumps(probe))
+        sample_dir = tmpdir.mkdir("sampled_video_frames")
+        sample_video.sample_video(
+            Path(video_dir),
+            Path(sample_dir),
+            video_sample_distance=-1,
+            video_sample_interval=2,
+            rerun=True,
+            video_duration_ratio=5,
+        )
+
+        probe_duration = float(probe["streams"][0]["duration"])
+        _validate_interval(
+            [Path(s) for s in sample_dir.join("hello.mp4").listdir()],
+            PROBE_START_TIME - datetime.timedelta(seconds=5 * probe_duration),
+            seconds_per_sample=10,
+        )
+
 
 class TestLocateIntervalSamples:
     """
@@ -1577,6 +1607,35 @@ class TestCreationTimeToStartTime:
             == self.START_TIME_IF_END_STAMPED
         )
 
+    def test_known_end_stamping_camera_timelapse(self, tmp_path: Path) -> None:
+        # At 10x, the 60-second video took 10 minutes to record
+        video_path = self._video(tmp_path, "R0020627.MP4")
+        probe = self._probe(format_tags={"make": "RICOH", "model": "RICOH THETA X"})
+        assert sample_video._creation_time_to_start_time(
+            video_path, probe, duration_ratio=10
+        ) == self.CREATION_TIME - datetime.timedelta(minutes=10)
+
+    def test_file_name_matches_end_of_timelapse(self, tmp_path: Path) -> None:
+        # Named by its start in local time (UTC+9), 10 minutes before the
+        # creation time at 10x, which only the ratio makes a match
+        video_path = self._video(tmp_path, "2023_0307_102634_0001F.MP4")
+        assert sample_video._creation_time_to_start_time(
+            video_path, self._probe(), duration_ratio=10
+        ) == self.CREATION_TIME - datetime.timedelta(minutes=10)
+
+    def test_assumes_start_of_timelapse_without_evidence(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        video_path = self._video(tmp_path, "clip.mp4")
+        with caplog.at_level(logging.WARNING, logger=sample_video.LOG.name):
+            start_time = sample_video._creation_time_to_start_time(
+                video_path, self._probe(), duration_ratio=10
+            )
+        assert start_time == self.CREATION_TIME
+        # The start it suggests is the recording time before, not the video's
+        assert "started 600.0 seconds earlier" in caplog.text
+        assert "--video_start_time 2023_03_07_01_26_34_000" in caplog.text
+
     def test_other_models_of_the_same_make(self, tmp_path: Path) -> None:
         video_path = self._video(tmp_path, "R0010001.MP4")
         probe = self._probe(format_tags={"make": "RICOH", "model": "RICOH THETA Z1"})
@@ -2095,9 +2154,13 @@ class TestSampleVideoDistanceIntegration:
         sample_times: T.Sequence[float] | None = None,
         # The index of the source that reads the track, of those tried
         read_by: int = 0,
+        # Container tags to add to the probe, such as make and model
+        format_tags: dict[str, str] | None = None,
     ) -> dict[str, T.Any]:
         """Set up all the mocks needed for _sample_single_video_by_distance."""
         probe_output = _load_probe_output()
+        if format_tags:
+            probe_output["format"]["tags"].update(format_tags)
         if gps_points is None:
             gps_points = _make_gps_points(num_gps_points, time_step=1.0)
         num_gps_points = len(gps_points)
@@ -2407,6 +2470,79 @@ class TestSampleVideoDistanceIntegration:
             assert exif_read.ExifRead(frame).extract_capture_time() == (
                 PROBE_START_TIME + datetime.timedelta(seconds=idx)
             )
+
+    def _sample_timelapse(
+        self, tmp_path: Path, format_tags: dict[str, str] | None = None, **kwargs
+    ) -> list[datetime.datetime | None]:
+        """
+        Sample a video whose track has positions without timestamps, one point
+        per second of video, by distance, and return the capture times of the
+        frames
+        """
+        video_dir = tmp_path / "videos"
+        video_dir.mkdir()
+        video_file = video_dir / "test.mp4"
+        video_file.touch()
+        output_dir = tmp_path / "output"
+
+        mocks = self._setup_mocks(tmp_path, video_file, format_tags=format_tags)
+
+        with (
+            mocks["patches"]["ffmpeg_cls"],
+            mocks["patches"]["geotag_cls"],
+            mocks["patches"]["moov_parse"],
+        ):
+            sample_video.sample_video(
+                video_import_path=video_file,
+                import_path=output_dir,
+                video_sample_distance=0.0,
+                **kwargs,
+            )
+
+        frames = sorted((output_dir / "test.mp4").glob("*.jpg"))
+        assert len(frames) == 10
+        return [exif_read.ExifRead(frame).extract_capture_time() for frame in frames]
+
+    def test_timestamps_from_creation_time_at_the_duration_ratio(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        """
+        Without a GPS clock, the frames of a timelapse are paced by
+        --video_duration_ratio, as interval samples are
+        """
+        with caplog.at_level(logging.WARNING):
+            capture_times = self._sample_timelapse(tmp_path, video_duration_ratio=10)
+        assert capture_times == [
+            PROBE_START_TIME + datetime.timedelta(seconds=10 * idx) for idx in range(10)
+        ]
+        assert "Ignoring --video_duration_ratio" not in caplog.text
+
+    def test_given_start_time_at_the_duration_ratio(self, tmp_path: Path) -> None:
+        capture_times = self._sample_timelapse(
+            tmp_path,
+            video_start_time="2023_06_15_12_00_00_000",
+            video_duration_ratio=10,
+        )
+        start_time = datetime.datetime(2023, 6, 15, 12, tzinfo=datetime.timezone.utc)
+        assert capture_times == [
+            start_time + datetime.timedelta(seconds=10 * idx) for idx in range(10)
+        ]
+
+    def test_timelapse_of_an_end_stamping_camera(self, tmp_path: Path) -> None:
+        """
+        A camera that stamps the creation time at the end of the recording
+        stamps a timelapse as long after its start as it took to record
+        """
+        probe_duration = float(_load_probe_output()["streams"][0]["duration"])
+        capture_times = self._sample_timelapse(
+            tmp_path,
+            format_tags={"make": "RICOH", "model": "RICOH THETA X"},
+            video_duration_ratio=10,
+        )
+        start_time = PROBE_START_TIME - datetime.timedelta(seconds=10 * probe_duration)
+        assert capture_times == [
+            start_time + datetime.timedelta(seconds=10 * idx) for idx in range(10)
+        ]
 
     def test_timestamps_from_gps_clock(self, tmp_path: Path) -> None:
         """Frames at points with their own timestamp do not need the creation time."""
