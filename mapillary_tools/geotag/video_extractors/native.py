@@ -122,6 +122,14 @@ class GoProVideoExtractor(BaseVideoExtractor):
 
 
 class CAMMVideoExtractor(BaseVideoExtractor):
+    def __init__(self, video_path: Path, duration_ratio: float = 1.0):
+        super().__init__(video_path)
+        # GPS seconds per second of video (--video_duration_ratio), which the
+        # samples dated by the GPS fix in the RMKN box run at: that fix dates
+        # the first of them, but nothing in the video tells how fast the rest
+        # follow, as for a timelapse
+        self.duration_ratio = duration_ratio
+
     @override
     def extract(self) -> types.VideoMetadata:
         with self.video_path.open("rb") as fp:
@@ -137,7 +145,9 @@ class CAMMVideoExtractor(BaseVideoExtractor):
 
         mini_gps = camm_info.mini_gps or []
         if not camm_info.gps and camm_info.rmkn_gps_fix is not None:
-            timestamped = self._timestamp_mini_gps(mini_gps, camm_info.rmkn_gps_fix)
+            timestamped = self._timestamp_mini_gps(
+                mini_gps, camm_info.rmkn_gps_fix, self.duration_ratio
+            )
             if timestamped is None:
                 LOG.debug(
                     "The GPS fix in the RMKN box of %s is not its first GPS sample, so it does not date the track",
@@ -165,13 +175,16 @@ class CAMMVideoExtractor(BaseVideoExtractor):
 
     @staticmethod
     def _timestamp_mini_gps(
-        mini_gps: T.Sequence[geo.Point], rmkn_gps_fix: camm_parser.RMKNGPSFix
+        mini_gps: T.Sequence[geo.Point],
+        rmkn_gps_fix: camm_parser.RMKNGPSFix,
+        duration_ratio: float = 1.0,
     ) -> list[geo.Point] | None:
         """
         Stamp type 5 samples, which have no timestamps, by the GPS fix in the
         RMKN box, which is the first of them: the time of the fix, plus each
-        sample's time in the video after the first sample. None if the first
-        sample is elsewhere than the fix, as then it is not that fix.
+        sample's time in the video after the first sample, times
+        **duration_ratio** for a timelapse. None if the first sample is
+        elsewhere than the fix, as then it is not that fix.
 
         The points are built as the description file decodes timestamped
         points, so that a video reads the same from either
@@ -181,6 +194,8 @@ class CAMMVideoExtractor(BaseVideoExtractor):
         >>> second = geo.Point(time=1.875, lat=1.00001, lon=2, alt=None, angle=None)
         >>> [p.epoch_time for p in CAMMVideoExtractor._timestamp_mini_gps([first, second], fix)]
         [1661576963.0, 1661576964.0]
+        >>> [p.epoch_time for p in CAMMVideoExtractor._timestamp_mini_gps([first, second], fix, 10)]
+        [1661576963.0, 1661576973.0]
         >>> CAMMVideoExtractor._timestamp_mini_gps([second], fix) is None
         True
         """
@@ -203,7 +218,8 @@ class CAMMVideoExtractor(BaseVideoExtractor):
                 lon=p.lon,
                 alt=p.alt,
                 angle=p.angle,
-                epoch_time=rmkn_gps_fix.unix_time + (p.time - first.time),
+                epoch_time=rmkn_gps_fix.unix_time
+                + (p.time - first.time) * duration_ratio,
                 gps_fix_type=3 if p.alt is not None else 2,
                 horizontal_accuracy=0.0,
                 vertical_accuracy=0.0,
@@ -300,10 +316,14 @@ class NativeVideoExtractor(BaseVideoExtractor):
         video_path: Path,
         filetypes: set[types.FileType] | None = None,
         filter_noisy_points: bool = True,
+        # --video_duration_ratio, for the tracks that it paces (see
+        # CAMMVideoExtractor)
+        duration_ratio: float = 1.0,
     ):
         super().__init__(video_path)
         self.filetypes = filetypes
         self.filter_noisy_points = filter_noisy_points
+        self.duration_ratio = duration_ratio
 
     @override
     def extract(self) -> types.VideoMetadata:
@@ -328,7 +348,9 @@ class NativeVideoExtractor(BaseVideoExtractor):
                 pass
 
         if ft is None or types.FileType.VIDEO in ft or types.FileType.CAMM in ft:
-            extractor = CAMMVideoExtractor(self.video_path)
+            extractor = CAMMVideoExtractor(
+                self.video_path, duration_ratio=self.duration_ratio
+            )
             try:
                 return extractor.extract()
             except simple_mp4_parser.BoxNotFoundError as ex:

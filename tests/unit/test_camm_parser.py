@@ -11,9 +11,15 @@ from pathlib import Path
 
 import piexif
 import pytest
-from mapillary_tools import geo, telemetry, types, uploader
+from mapillary_tools import geo, sample_video, telemetry, types, uploader
 from mapillary_tools.camm import camm_builder, camm_parser
-from mapillary_tools.geotag.video_extractors.native import CAMMVideoExtractor
+from mapillary_tools.geotag import factory
+from mapillary_tools.geotag.options import SourceOption, SourceType, VideoSyncOption
+from mapillary_tools.geotag.video_extractors.gpx import GPXVideoExtractor
+from mapillary_tools.geotag.video_extractors.native import (
+    CAMMVideoExtractor,
+    NativeVideoExtractor,
+)
 from mapillary_tools.mp4 import (
     construct_mp4_parser as cparser,
     mp4_sample_parser as sample_parser,
@@ -1072,4 +1078,102 @@ def test_camm_extractor_prefers_type_6_timestamps_to_rmkn(tmp_path: Path):
 
     assert [p.get_unix_time() for p in points] == pytest.approx(
         [epoch_time, epoch_time + 1, epoch_time + 2], abs=1e-3
+    )
+
+
+def _rmkn_paced(ratio: float) -> T.List[float]:
+    """The GPS times of _MINI_GPS dated by the fix in _rmkn(), at ratio"""
+    return [
+        _RMKN_GPS_TIME + (mini.time - _MINI_GPS[0].time) * ratio for mini in _MINI_GPS
+    ]
+
+
+def test_camm_extractor_paces_mini_gps_by_the_duration_ratio(tmp_path: Path):
+    """
+    The fix dates the first sample only, so a timelapse runs at
+    --video_duration_ratio from it
+    """
+    video = tmp_path / "theta.mp4"
+    _write_camm_mp4(video, _MINI_GPS, [(b"RMKN", _rmkn())])
+
+    for points in [
+        CAMMVideoExtractor(video, duration_ratio=10).extract().points,
+        NativeVideoExtractor(video, duration_ratio=10).extract().points,
+    ]:
+        assert [p.get_unix_time() for p in points] == pytest.approx(
+            _rmkn_paced(10), abs=1e-3
+        )
+        assert [p.time for p in points] == pytest.approx(
+            [mini.time for mini in _MINI_GPS], abs=1e-3
+        )
+
+
+def test_camm_extractor_ignores_the_duration_ratio_for_type_6(tmp_path: Path):
+    """Type 6 samples have GPS times of their own, which pace the video"""
+    video = tmp_path / "camm.mp4"
+    gps = [
+        telemetry.CAMMGPSPoint(
+            time=float(i),
+            lat=43.7749,
+            lon=11.25495,
+            alt=57.9,
+            angle=None,
+            epoch_time=_RMKN_GPS_TIME + i,
+            gps_fix_type=3,
+            horizontal_accuracy=0.0,
+            vertical_accuracy=0.0,
+            velocity_east=0.0,
+            velocity_north=0.0,
+            velocity_up=0.0,
+            speed_accuracy=0.0,
+        )
+        for i in range(3)
+    ]
+    _write_camm_mp4(video, gps, [(b"RMKN", _rmkn())])
+
+    points = CAMMVideoExtractor(video, duration_ratio=10).extract().points
+
+    assert [p.get_unix_time() for p in points] == pytest.approx(
+        [_RMKN_GPS_TIME, _RMKN_GPS_TIME + 1, _RMKN_GPS_TIME + 2], abs=1e-3
+    )
+
+
+def test_the_duration_ratio_reaches_the_tracks_that_sampling_reads(tmp_path: Path):
+    """
+    Distance sampling reads the track through the factory, interval sampling
+    reads the telemetry, and GPX sync reads the clock to place a GPX by: all at
+    the --video_duration_ratio that sample_video gives them
+    """
+    video = tmp_path / "theta.mp4"
+    _write_camm_mp4(video, _MINI_GPS, [(b"RMKN", _rmkn())])
+    video_sync = VideoSyncOption(duration_ratio=10)
+
+    native = SourceOption(SourceType.NATIVE, num_processes=0, video_sync=video_sync)
+    [metadata] = factory.process([video], [native])
+    assert isinstance(metadata, types.VideoMetadata)
+    gpx = GPXVideoExtractor(video, tmp_path / "track.gpx", video_sync=video_sync)
+    native_metadata, _ = gpx._extract_native_video_metadata()
+
+    for points in [
+        metadata.points,
+        sample_video._read_telemetry(video, 10),
+        native_metadata.points,
+    ]:
+        assert [p.get_unix_time() for p in points] == pytest.approx(
+            _rmkn_paced(10), abs=1e-3
+        )
+
+    # process has no --video_duration_ratio, and reads it at 1x
+    [metadata] = factory.process(
+        [video], [SourceOption(SourceType.NATIVE, num_processes=0)]
+    )
+    assert isinstance(metadata, types.VideoMetadata)
+    assert [p.get_unix_time() for p in metadata.points] == pytest.approx(
+        _rmkn_paced(1), abs=1e-3
+    )
+    native_metadata, _ = GPXVideoExtractor(
+        video, tmp_path / "track.gpx"
+    )._extract_native_video_metadata()
+    assert [p.get_unix_time() for p in native_metadata.points] == pytest.approx(
+        _rmkn_paced(1), abs=1e-3
     )
