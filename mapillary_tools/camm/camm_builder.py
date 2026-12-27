@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import io
+import math
 import typing as T
 
 from .. import geo
@@ -121,8 +122,9 @@ def check_point_times(times: T.Iterable[float], movie_timescale: int) -> None:
     # The track leaves out the points before the start of the video
     sorted_times = sorted(t for t in times if 0 <= t)
     for time, next_time in geo.pairwise(sorted_times):
-        # The same as UINT32_MAX < int(duration), without failing on infinity
-        if builder.UINT32_MAX + 1 <= (next_time - time) * timescale:
+        if math.isinf(next_time) or builder.UINT32_MAX < _sample_duration(
+            time, next_time, timescale
+        ):
             raise SampleDurationOverflowError(
                 _sample_duration_overflow_message(time, next_time, timescale)
             )
@@ -133,6 +135,12 @@ def _media_timescale(movie_timescale: int) -> int:
     return max(1000, movie_timescale)
 
 
+def _sample_duration(time: float, next_time: float, timescale: int) -> int:
+    # Round the times, not the time between them: a reader adds up the
+    # durations, so their rounding errors would add up along the track
+    return round(next_time * timescale) - round(time * timescale)
+
+
 def convert_telemetry_to_raw_samples(
     measurements: T.Sequence[camm_parser.TelemetryMeasurement],
     timescale: int,
@@ -141,7 +149,9 @@ def convert_telemetry_to_raw_samples(
         camm_sample_data = _build_camm_sample(measurement)
 
         if idx + 1 < len(measurements):
-            timedelta = int((measurements[idx + 1].time - measurement.time) * timescale)
+            timedelta = _sample_duration(
+                measurement.time, measurements[idx + 1].time, timescale
+            )
         else:
             timedelta = 0
 
