@@ -871,6 +871,24 @@ def test_gpspoint_timestamps_round_trip_as_unix():
     assert T.cast(telemetry.CAMMGPSPoint, decoded[0]).epoch_time == unix_time
 
 
+@pytest.mark.parametrize("movie_timescale", [600, 1000, 30000, 90000])
+@pytest.mark.parametrize("rate", [1, 5, 10, 18.17])
+def test_sample_times_do_not_drift(movie_timescale: int, rate: float):
+    points = [
+        geo.Point(time=i / rate, lat=0.01, lon=0.2, alt=None, angle=None)
+        for i in range(int(600 * rate))
+    ]
+    media_timescale = camm_builder._media_timescale(movie_timescale)
+
+    time = 0
+    for point, sample in zip(
+        points, camm_builder.convert_telemetry_to_raw_samples(points, media_timescale)
+    ):
+        # Off by half a tick at most, also at the end of the track
+        assert abs(time / media_timescale - point.time) <= 0.501 / media_timescale
+        time += sample.timedelta
+
+
 def test_sample_duration_overflow():
     def _point(time: float) -> geo.Point:
         return geo.Point(time=time, lat=1, lon=1, alt=None, angle=None)
